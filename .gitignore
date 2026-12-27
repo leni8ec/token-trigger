@@ -1,0 +1,51 @@
+# Transient working directories (any depth)
+.cache/
+private/
+
+# Local credentials and secrets (credentials live outside the repo; never commit them)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+auth.json
+.credentials.json
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+
+# Logs and coverage
+*.log
+coverage/
+*.lcov
+
+# Rust
+target/
+
+# Go
+*.exe
+*.test
+*.out
+
+# Node.js / TypeScript
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Build output
+build/
