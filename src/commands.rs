@@ -1,0 +1,1645 @@
+use crate::config::{load_config, Config, Profile, ProviderOverride};
+use crate::error::{AppError, AppResult, EXIT_FAILURE, EXIT_OK};
+use crate::guard::{evaluate, Eligibility};
+use crate::paths::{absolute_string, ensure_dir, expand_path, Paths};
+use crate::providers::codex;
+use crate::providers::{all_meta, find_meta, resolve_model, ProviderMeta};
+use crate::report::{
+    render_summary, render_trigger_human, ReportError, ReportSummary, TriggerReport,
+};
+use crate::runner::{run, RunSpec};
+use crate::scanner::scan_into;
+use crate::schedule::{
+    effective_every_period, format_local_hhmm, looks_like_time, next_daily_occurrence,
+    parse_absolute, parse_duration, ScheduleStore, Timer, TimerKind,
+};
+use crate::scheduler::default_backend;
+use crate::usage::{UsageSnapshot, UsageWindow};
+use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub struct Ctx {
+    pub paths: Paths,
+    pub json: bool,
+    pub verbose: bool,
+}
+
+impl Ctx {
+    pub fn new(paths: Paths, json: bool, verbose: bool) -> Self {
+        Self {
+            paths,
+            json,
+            verbose,
+        }
+    }
+
+    pub fn print_json(&self, value: &Value) {
+        match serde_json::to_string(value) {
+            Ok(s) => println!("{s}"),
+            Err(_) => println!("{}", value),
+        }
+    }
+}
+
+pub fn titled_screen(description: &str, body: &str) {
+    println!("\n🎰 token-trigger\n\n{description}\n\n\n{body}");
+}
+
+pub fn human_brand_title() -> &'static str {
+    "🎰 token-trigger"
+}
+
+fn profile_display_name(name: &str, cfg: &Config) -> String {
+    if cfg.default_profile.as_deref() == Some(name) {
+        format!("* {name}")
+    } else {
+        format!("  {name}")
+    }
+}
+
+fn format_countdown(target: DateTime<Utc>) -> String {
+    let secs = (target - Utc::now()).num_seconds().max(0);
+    let days = secs / 86400;
+    let hours = (secs % 86400) / 3600;
+    let mins = (secs % 3600) / 60;
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {mins:02}m")
+    } else {
+        format!("{mins}m")
+    }
+}
+
+fn format_window_cell(w: Option<&UsageWindow>) -> String {
+    match w {
+        None => "none".into(),
+        Some(w) => {
+            if w.anchored {
+                let reset = w
+                    .resets_at
+                    .map(|r| format!(", resets in {}", format_countdown(r)))
+                    .unwrap_or_default();
+                format!("active, {:.0}% used{}", w.used_percent, reset)
+            } else {
+                "idle (not started)".into()
+            }
+        }
+    }
+}
+
+fn width_for_width(s: &str) -> usize {
+    s.chars().count()
+}
+
+fn table_unicode(headers: &[&str], rows: &[Vec<String>]) -> String {
+    let mut widths: Vec<usize> = headers.iter().map(|h| width_for_width(h)).collect();
+    for row in rows {
+        for (i, cell) in row.iter().enumerate() {
+            if i < widths.len() {
+                widths[i] = widths[i].max(width_for_width(cell));
+            }
+        }
+    }
+    let pad = |cell: &str, w: usize| {
+        let cw = width_for_width(cell);
+        format!("{}{}", cell, " ".repeat(w.saturating_sub(cw)))
+    };
+    let mut out = String::new();
+    out.push_str(
+        &headers
+            .iter()
+            .enumerate()
+            .map(|(i, h)| pad(h, widths[i]))
+            .collect::<Vec<_>>()
+            .join("  ")
+            .trim_end(),
+    );
+    out.push('\n');
+    for row in rows {
+        out.push_str(
+            &row.iter()
+                .enumerate()
+                .map(|(i, c)| pad(c, widths[i]))
+                .collect::<Vec<_>>()
+                .join("  ")
+                .trim_end(),
+        );
+        out.push('\n');
+    }
+    out
+}
+
+pub fn read_profile_usage(profile: &Profile) -> AppResult<UsageSnapshot> {
+    let meta = find_meta(&profile.provider).ok_or_else(|| {
+        AppError::usage(format!(
+            "provider '{}' is not supported by this build",
+            profile.provider
+        ))
+    })?;
+    match meta.id {
+        "codex" => codex::read_usage(Path::new(&profile.auth_dir), profile.cli_path.as_deref()),
+        _ => Err(AppError::usage(format!(
+            "provider '{}' is not supported by this build",
+            meta.id
+        ))),
+    }
+}
+
+fn append_history(ctx: &Ctx, config: &Config, report: &TriggerReport) {
+    if !config.defaults.history_enabled() || report.result == "dry_run" {
+        return;
+    }
+    if let Ok(line) = serde_json::to_string(report) {
+        if let Some(parent) = ctx.paths.history_path().parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Ok(mut f) = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(ctx.paths.history_path())
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
+fn failed_report(
+    name: &str,
+    provider: &str,
+    class: &str,
+    message: &str,
+    window_before: Option<UsageWindow>,
+) -> TriggerReport {
+    let mut r = TriggerReport::base(name, provider);
+    r.result = "failed".into();
+    r.window_before = window_before;
+    r.error = Some(ReportError {
+        class: class.into(),
+        message: message.into(),
+    });
+    r
+}
+
+pub fn run_trigger_for_profile(
+    ctx: &Ctx,
+    config: &Config,
+    name: &str,
+    dry_run: bool,
+    timeout_override: Option<u64>,
+    confirm: bool,
+) -> TriggerReport {
+    let profile = match config.profile(name) {
+        Ok(p) => p,
+        Err(e) => return failed_report(name, "unknown", &e.class, &e.message, None),
+    };
+    let provider = profile.provider.clone();
+    let resolved = match resolve_model(profile, config) {
+        Ok(r) => r,
+        Err(e) => return failed_report(name, &provider, &e.class, &e.message, None),
+    };
+    let snapshot = match read_profile_usage(profile) {
+        Ok(s) => s,
+        Err(e) => return failed_report(name, &provider, &e.class, &e.message, None),
+    };
+    let window_before = snapshot.session.clone();
+    let eligibility = evaluate(&snapshot);
+    if let Eligibility::Skipped(reason) = eligibility {
+        let mut r = TriggerReport::base(name, &provider);
+        r.result = "skipped".into();
+        r.model = Some(resolved.model);
+        r.skip_reason = Some(reason.as_str().into());
+        r.window_before = window_before;
+        return r;
+    }
+    let meta = match find_meta(&provider) {
+        Some(m) => m,
+        None => {
+            return failed_report(
+                name,
+                &provider,
+                "usage",
+                &format!("provider '{provider}' is not supported by this build"),
+                window_before,
+            );
+        }
+    };
+    let help = codex::probe_help(
+        profile.cli_path.as_deref().unwrap_or("codex"),
+        &profile.auth_dir,
+    );
+    let mut plan = match codex::prepare_trigger(name, profile, config, meta, help.as_deref()) {
+        Ok(p) => p,
+        Err(e) => return failed_report(name, &provider, &e.class, &e.message, window_before),
+    };
+    if let Some(t) = timeout_override {
+        plan.timeout_secs = t;
+    }
+    let prompt = Some(plan.prompt.clone());
+    let model = Some(plan.model.clone());
+    let mut command = vec![plan.program.clone()];
+    command.extend(plan.args.iter().cloned());
+
+    if dry_run {
+        let cleanup = plan.cwd.clone();
+        let _ = fs::remove_dir_all(cleanup);
+        let mut r = TriggerReport::base(name, &provider);
+        r.result = "dry_run".into();
+        r.model = model;
+        r.prompt = prompt;
+        r.command = Some(command);
+        r.window_before = window_before;
+        return r;
+    }
+
+    let result = codex::execute_trigger(&plan);
+    let _ = fs::remove_dir_all(&plan.cwd);
+    let (evidence, duration_ms) = match result {
+        Ok(v) => v,
+        Err(e) => {
+            let mut r = failed_report(name, &provider, &e.class, &e.message, window_before);
+            r.model = model;
+            r.prompt = prompt;
+            r.command = Some(command);
+            return r;
+        }
+    };
+
+    let mut r = TriggerReport::base(name, &provider);
+    r.model = model;
+    r.prompt = prompt;
+    r.command = Some(command);
+    r.reply = evidence.reply.clone();
+    r.tokens = Some(evidence.tokens.clone());
+    r.evidence = Some(evidence.evidence.clone());
+    r.duration_ms = Some(duration_ms);
+    r.window_before = window_before;
+
+    if confirm {
+        let deadline_secs = config.defaults.confirm_timeout_secs();
+        let start = Instant::now();
+        let mut last_window: Option<UsageWindow> = None;
+        let mut anchored = false;
+        for attempt in 0..4 {
+            match read_profile_usage(profile) {
+                Ok(s) => {
+                    if let Some(session) = &s.session {
+                        last_window = Some(session.clone());
+                        if session.anchored {
+                            anchored = true;
+                            break;
+                        }
+                    }
+                }
+                Err(_) => {
+                    last_window = None;
+                }
+            }
+            if start.elapsed() >= Duration::from_secs(deadline_secs) {
+                break;
+            }
+            if attempt < 3 {
+                thread::sleep(Duration::from_millis(750));
+            }
+        }
+        r.window_after = last_window;
+        if anchored {
+            r.result = "triggered".into();
+            r.confirmed = Some(true);
+        } else {
+            r.result = "unconfirmed".into();
+            r.confirmed = Some(false);
+        }
+    } else {
+        r.result = "triggered".into();
+        r.confirmed = None;
+    }
+    let _ = ctx;
+    r
+}
+
+// ---------------- list ----------------
+
+pub fn cmd_list(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
+    let config = load_config(&ctx.paths)?;
+    let targets: Vec<String> = if names.is_empty() {
+        config.profiles.keys().cloned().collect()
+    } else {
+        let mut out = Vec::new();
+        for n in names {
+            config.profile(n)?;
+            out.push(n.clone());
+        }
+        out
+    };
+
+    struct RowResult {
+        name: String,
+        profile: Profile,
+        result: AppResult<UsageSnapshot>,
+    }
+
+    let enabled_targets: Vec<(String, Profile)> = targets
+        .iter()
+        .filter_map(|n| config.profiles.get(n).map(|p| (n.clone(), p.clone())))
+        .filter(|(_, p)| p.enabled)
+        .collect();
+
+    let results: Vec<AppResult<UsageSnapshot>> = thread::scope(|scope| {
+        let handles: Vec<_> = enabled_targets
+            .iter()
+            .map(|(_, p)| {
+                let p = p.clone();
+                scope.spawn(move || read_profile_usage(&p))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err(AppError::runtime("internal", "usage reader panicked")))
+            })
+            .collect()
+    });
+
+    let mut rows_data: Vec<RowResult> = Vec::new();
+    let mut idx = 0;
+    for name in &targets {
+        let profile = config.profiles.get(name).cloned().unwrap();
+        if profile.enabled {
+            let result = results
+                .get(idx)
+                .cloned()
+                .unwrap_or_else(|| Err(AppError::runtime("internal", "missing usage result")));
+            rows_data.push(RowResult {
+                name: name.clone(),
+                profile,
+                result,
+            });
+            idx += 1;
+        } else {
+            rows_data.push(RowResult {
+                name: name.clone(),
+                profile,
+                result: Err(AppError::runtime("disabled", "profile is disabled")),
+            });
+        }
+    }
+
+    let mut any_failed = false;
+    let mut json_profiles: Vec<Value> = Vec::new();
+    let mut human_rows: Vec<Vec<String>> = Vec::new();
+    for row in &rows_data {
+        let default = config.default_profile.as_deref() == Some(row.name.as_str());
+        let mut obj = json!({
+            "profile": row.name,
+            "default": default,
+            "enabled": row.profile.enabled,
+            "provider": row.profile.provider,
+            "plan": Value::Null,
+            "fetched_at": Value::Null,
+            "limit_reached": Value::Null,
+            "windows": Value::Null,
+        });
+        let mut session_cell = "-".to_string();
+        let mut weekly_cell = "-".to_string();
+        let mut plan_cell = "-".to_string();
+        let mut state_cell = "disabled".to_string();
+        if row.profile.enabled {
+            state_cell = "enabled".to_string();
+            match &row.result {
+                Ok(snap) => {
+                    plan_cell = snap.plan.clone().unwrap_or_else(|| "-".into());
+                    session_cell = format_window_cell(snap.session.as_ref());
+                    weekly_cell = format_window_cell(snap.weekly.as_ref());
+                    let mut windows = serde_json::Map::new();
+                    if let Some(s) = &snap.session {
+                        windows.insert("session".into(), serde_json::to_value(s)?);
+                    }
+                    if let Some(w) = &snap.weekly {
+                        windows.insert("weekly".into(), serde_json::to_value(w)?);
+                    }
+                    obj["plan"] = json!(snap.plan);
+                    obj["fetched_at"] = json!(snap.fetched_at.to_rfc3339());
+                    obj["limit_reached"] = json!(snap.limit_reached);
+                    obj["windows"] = Value::Object(windows);
+                }
+                Err(e) => {
+                    if e.class == "disabled" {
+                        // handled by enabled branch only
+                    } else {
+                        any_failed = true;
+                        obj["error"] = json!({"class": e.class, "message": e.message});
+                    }
+                    session_cell = "error".into();
+                    weekly_cell = "-".into();
+                }
+            }
+        }
+        json_profiles.push(obj);
+        human_rows.push(vec![
+            profile_display_name(&row.name, &config),
+            row.profile.provider.clone(),
+            state_cell,
+            plan_cell,
+            session_cell,
+            weekly_cell,
+        ]);
+    }
+
+    if ctx.json {
+        ctx.print_json(&json!({
+            "default_profile": config.default_profile,
+            "profiles": json_profiles,
+        }));
+    } else {
+        let body = table_unicode(
+            &["PROFILE", "PROVIDER", "STATE", "PLAN", "SESSION", "WEEKLY"],
+            &human_rows,
+        );
+        titled_screen("Profiles and usage windows", body.trim_end());
+    }
+    Ok(if any_failed { EXIT_FAILURE } else { EXIT_OK })
+}
+
+// ---------------- scan ----------------
+
+pub fn cmd_scan(ctx: &Ctx) -> AppResult<i32> {
+    let mut config = load_config(&ctx.paths)?;
+    let outcome = scan_into(&mut config, &ctx.paths)?;
+    config.save(&ctx.paths.config_file)?;
+    if ctx.json {
+        ctx.print_json(&serde_json::to_value(&outcome)?);
+    } else {
+        let mut lines = String::new();
+        lines.push_str(&format!(
+            "Added {} profile(s), skipped {}.\n\n",
+            outcome.added.len(),
+            outcome.skipped.len()
+        ));
+        for a in &outcome.added {
+            lines.push_str(&format!(
+                "Added    {}  {}  {}\n",
+                a.name, a.provider, a.auth_dir
+            ));
+        }
+        for s in &outcome.skipped {
+            lines.push_str(&format!(
+                "Skipped  {}  {}  {} ({})\n",
+                s.name, s.provider, s.auth_dir, s.reason
+            ));
+        }
+        titled_screen("Auth folder scan", lines.trim_end());
+    }
+    Ok(EXIT_OK)
+}
+
+// ---------------- models ----------------
+
+pub fn cmd_models(
+    ctx: &Ctx,
+    args: &[String],
+    model_flag: Option<&str>,
+    effort_flag: Option<&str>,
+    all_flag: bool,
+) -> AppResult<i32> {
+    let mut config = load_config(&ctx.paths)?;
+    if args.first().map(|s| s.as_str()) == Some("set") {
+        if args.len() != 2 {
+            return Err(AppError::usage(
+                "tt models set <PROVIDER> --model <MODEL> --effort <LEVEL>",
+            ));
+        }
+        if all_flag {
+            return Err(AppError::usage("tt models set does not accept --all"));
+        }
+        let provider = &args[1];
+        let meta = find_meta(provider).ok_or_else(|| {
+            AppError::usage(format!(
+                "unknown provider '{provider}' (available: {})",
+                all_meta()
+                    .iter()
+                    .map(|m| m.id)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        })?;
+        let model = model_flag
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .ok_or_else(|| {
+                AppError::usage("tt models set requires both --model <MODEL> and --effort <LEVEL>")
+            })?;
+        let effort = effort_flag
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .ok_or_else(|| {
+                AppError::usage("tt models set requires both --model <MODEL> and --effort <LEVEL>")
+            })?;
+        config.providers.insert(
+            meta.id.to_string(),
+            ProviderOverride {
+                model: model.to_string(),
+                effort: effort.to_string(),
+            },
+        );
+        config.save(&ctx.paths.config_file)?;
+        if ctx.json {
+            ctx.print_json(&json!({
+                "provider": meta.id,
+                "model": model,
+                "effort": effort,
+                "source": "user"
+            }));
+        } else {
+            println!(
+                "Model override for {}: {}, effort {}.",
+                meta.id, model, effort
+            );
+        }
+        return Ok(EXIT_OK);
+    }
+
+    if args.first().map(|s| s.as_str()) == Some("reset") {
+        if model_flag.is_some() || effort_flag.is_some() {
+            return Err(AppError::usage(
+                "tt models reset does not accept --model or --effort",
+            ));
+        }
+        let providers = &args[1..];
+        if all_flag {
+            if !providers.is_empty() {
+                return Err(AppError::usage(
+                    "tt models reset: pass provider names or --all, not both",
+                ));
+            }
+            let cleared: Vec<String> = config.providers.keys().cloned().collect();
+            config.providers.clear();
+            config.save(&ctx.paths.config_file)?;
+            if ctx.json {
+                ctx.print_json(&json!({"reset": cleared}));
+            } else if cleared.is_empty() {
+                println!("No provider overrides to reset.");
+            } else {
+                println!("Reset provider overrides: {}.", cleared.join(", "));
+            }
+            return Ok(EXIT_OK);
+        }
+        if providers.is_empty() {
+            return Err(AppError::usage(
+                "tt models reset requires <PROVIDER>... or --all",
+            ));
+        }
+        for p in providers {
+            if find_meta(p).is_none() {
+                return Err(AppError::usage(format!("unknown provider '{p}'")));
+            }
+        }
+        let mut cleared = Vec::new();
+        for p in providers {
+            if config.providers.remove(p).is_some() {
+                cleared.push(p.clone());
+            }
+        }
+        config.save(&ctx.paths.config_file)?;
+        if ctx.json {
+            ctx.print_json(&json!({"reset": cleared}));
+        } else if cleared.is_empty() {
+            println!("No provider overrides to reset.");
+        } else {
+            println!("Reset provider overrides: {}.", cleared.join(", "));
+        }
+        return Ok(EXIT_OK);
+    }
+
+    if model_flag.is_some() || effort_flag.is_some() || all_flag {
+        return Err(AppError::usage(
+            "usage: tt models [PROVIDER...] | tt models set <PROVIDER> --model <MODEL> --effort <LEVEL> | tt models reset <PROVIDER>... | --all",
+        ));
+    }
+
+    let filter: Vec<&ProviderMeta> = if args.is_empty() {
+        all_meta().iter().collect()
+    } else {
+        let mut list = Vec::new();
+        for a in args {
+            let meta = find_meta(a).ok_or_else(|| {
+                AppError::usage(format!(
+                    "unknown provider '{a}' (available: {})",
+                    all_meta()
+                        .iter()
+                        .map(|m| m.id)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })?;
+            list.push(meta);
+        }
+        list
+    };
+
+    let mut human_rows = Vec::new();
+    let mut json_rows = Vec::new();
+    for meta in filter {
+        let (model, effort, source) = match config.providers.get(meta.id) {
+            Some(ov) => (ov.model.clone(), ov.effort.clone(), "user"),
+            None => (
+                meta.default_model.to_string(),
+                meta.default_effort.to_string(),
+                "built-in",
+            ),
+        };
+        let fallback = if meta.effort_fallback.is_empty() {
+            "-".to_string()
+        } else {
+            meta.effort_fallback.join(", ")
+        };
+        human_rows.push(vec![
+            meta.id.to_string(),
+            model.clone(),
+            effort.clone(),
+            fallback.clone(),
+            source.to_string(),
+            "--model, --effort".to_string(),
+        ]);
+        json_rows.push(json!({
+            "provider": meta.id,
+            "model": model,
+            "effort": effort,
+            "effort_fallback": meta.effort_fallback,
+            "source": source,
+        }));
+    }
+    if ctx.json {
+        ctx.print_json(&json!({"providers": json_rows}));
+    } else {
+        let body = table_unicode(
+            &[
+                "PROVIDER",
+                "MODEL",
+                "EFFORT",
+                "FALLBACK",
+                "SOURCE",
+                "PROFILE OVERRIDES",
+            ],
+            &human_rows,
+        );
+        titled_screen(
+            "Model defaults: lightest model and lowest supported effort per provider.",
+            body.trim_end(),
+        );
+    }
+    Ok(EXIT_OK)
+}
+
+// ---------------- profile ----------------
+
+pub fn cmd_profile_list(ctx: &Ctx) -> AppResult<i32> {
+    let config = load_config(&ctx.paths)?;
+    let mut human_rows = Vec::new();
+    let mut json_rows = Vec::new();
+    for (name, p) in &config.profiles {
+        let is_default = config.default_profile.as_deref() == Some(name.as_str());
+        human_rows.push(vec![
+            profile_display_name(name, &config),
+            p.provider.clone(),
+            if p.enabled {
+                "enabled".into()
+            } else {
+                "disabled".into()
+            },
+            p.model.clone().unwrap_or_else(|| "auto".into()),
+            p.effort.clone().unwrap_or_else(|| "auto".into()),
+            p.auth_dir.clone(),
+        ]);
+        json_rows.push(json!({
+            "name": name,
+            "default": is_default,
+            "enabled": p.enabled,
+            "provider": p.provider,
+            "auth_dir": p.auth_dir,
+            "model": p.model,
+            "effort": p.effort,
+            "cli_path": p.cli_path,
+        }));
+    }
+    if ctx.json {
+        ctx.print_json(&json!({
+            "default_profile": config.default_profile,
+            "profiles": json_rows,
+        }));
+    } else if config.profiles.is_empty() {
+        titled_screen("Profiles", "No profiles configured. Run `tt scan` or `tt profile add <name> --provider <provider>`.");
+    } else {
+        let body = table_unicode(
+            &["NAME", "PROVIDER", "STATE", "MODEL", "EFFORT", "AUTH DIR"],
+            &human_rows,
+        );
+        titled_screen("Profiles", body.trim_end());
+    }
+    Ok(EXIT_OK)
+}
+
+pub struct ProfileAddArgs {
+    pub name: String,
+    pub provider: Option<String>,
+    pub auth_dir: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub prompt: Option<String>,
+    pub cli_path: Option<String>,
+    pub extra_args: Vec<String>,
+}
+
+fn detect_provider_from_dir(dir: &Path) -> Option<&'static str> {
+    if dir.join("auth.json").is_file() {
+        return Some("codex");
+    }
+    if dir.join(".credentials.json").is_file() || dir.join(".claude.json").is_file() {
+        return Some("claude");
+    }
+    None
+}
+
+pub fn cmd_profile_add(ctx: &Ctx, args: ProfileAddArgs) -> AppResult<i32> {
+    crate::config::validate_profile_name(&args.name)?;
+    let mut config = load_config(&ctx.paths)?;
+
+    let (provider, auth_dir) = match &args.auth_dir {
+        None => {
+            let provider = args.provider.clone().ok_or_else(|| {
+                AppError::usage(
+                    "tt profile add <NAME> --provider <PROVIDER> (or pass --auth-dir <PATH>)",
+                )
+            })?;
+            let meta = find_meta(&provider).ok_or_else(|| {
+                AppError::usage(format!(
+                    "unknown provider '{provider}' (available: {})",
+                    all_meta()
+                        .iter()
+                        .map(|m| m.id)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })?;
+            if !meta.supports_auth_dir {
+                return Err(AppError::usage(format!(
+                    "provider '{}' does not support auth directories",
+                    meta.id
+                )));
+            }
+            let dir = ctx.paths.accounts_dir().join(&args.name);
+            ensure_dir(&dir)?;
+            (meta.id.to_string(), absolute_string(&dir))
+        }
+        Some(raw) => {
+            let dir = expand_path(raw);
+            if dir.exists() && !dir.is_dir() {
+                return Err(AppError::usage(format!(
+                    "auth folder {} is not a directory",
+                    dir.display()
+                )));
+            }
+            let detected = if dir.is_dir() {
+                detect_provider_from_dir(&dir)
+            } else {
+                None
+            };
+            let provider_id = match &args.provider {
+                Some(p) => p.clone(),
+                None => match detected {
+                    Some(p) => p.to_string(),
+                    None => {
+                        return Err(AppError::usage(format!(
+                            "could not detect provider in {}; pass --provider <PROVIDER>",
+                            dir.display()
+                        )));
+                    }
+                },
+            };
+            let meta = find_meta(&provider_id).ok_or_else(|| {
+                AppError::usage(format!(
+                    "provider '{provider_id}' is not supported by this build (available: {})",
+                    all_meta()
+                        .iter()
+                        .map(|m| m.id)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })?;
+            if !meta.supports_auth_dir {
+                return Err(AppError::usage(format!(
+                    "provider '{}' does not support auth directories",
+                    meta.id
+                )));
+            }
+            if !dir.exists() {
+                if args.provider.is_none() {
+                    return Err(AppError::usage(format!(
+                        "auth folder {} does not exist; pass --provider to create it for tt auth login",
+                        dir.display()
+                    )));
+                }
+                ensure_dir(&dir)?;
+            }
+            (meta.id.to_string(), absolute_string(&dir))
+        }
+    };
+
+    let existed = config.profiles.contains_key(&args.name);
+    let profile = Profile {
+        provider: provider.clone(),
+        auth_dir: auth_dir.clone(),
+        enabled: true,
+        model: args.model.clone(),
+        effort: args.effort.clone(),
+        prompt: args.prompt.clone(),
+        cli_path: args.cli_path.clone(),
+        extra_args: if args.extra_args.is_empty() {
+            None
+        } else {
+            Some(args.extra_args.clone())
+        },
+    };
+    config.profiles.insert(args.name.clone(), profile);
+    config.save(&ctx.paths.config_file)?;
+
+    if ctx.json {
+        ctx.print_json(&json!({
+            "name": args.name,
+            "provider": provider,
+            "auth_dir": auth_dir,
+            "enabled": true,
+            "updated": existed,
+            "model": args.model,
+            "effort": args.effort,
+        }));
+    } else {
+        if args.auth_dir.is_none() {
+            println!(
+                "{} profile {} ({}).\nAuth folder: {}\nNext step: tt auth login {}",
+                if existed { "Updated" } else { "Added" },
+                args.name,
+                provider,
+                auth_dir,
+                args.name
+            );
+        } else {
+            println!(
+                "{} profile {} ({}).\nAuth folder: {}",
+                if existed { "Updated" } else { "Added" },
+                args.name,
+                provider,
+                auth_dir
+            );
+        }
+    }
+    Ok(EXIT_OK)
+}
+
+pub fn cmd_profile_use(ctx: &Ctx, name: &str) -> AppResult<i32> {
+    let mut config = load_config(&ctx.paths)?;
+    let p = config.profile_mut(name)?;
+    p.enabled = true;
+    config.save(&ctx.paths.config_file)?;
+    if ctx.json {
+        ctx.print_json(&json!({"name": name, "enabled": true}));
+    } else {
+        println!("Enabled profile {name}.");
+    }
+    Ok(EXIT_OK)
+}
+
+pub fn cmd_profile_unuse(ctx: &Ctx, name: &str) -> AppResult<i32> {
+    let mut config = load_config(&ctx.paths)?;
+    {
+        let p = config.profile_mut(name)?;
+        p.enabled = false;
+    }
+    let mut note = None;
+    if config.default_profile.as_deref() == Some(name) {
+        config.default_profile = None;
+        note = Some("default profile cleared");
+    }
+    config.save(&ctx.paths.config_file)?;
+    if ctx.json {
+        ctx.print_json(&json!({"name": name, "enabled": false, "default_cleared": note.is_some()}));
+    } else if let Some(n) = note {
+        println!("Disabled profile {name} ({n}).");
+    } else {
+        println!("Disabled profile {name}.");
+    }
+    Ok(EXIT_OK)
+}
+
+pub fn cmd_profile_default(ctx: &Ctx, name: Option<&str>) -> AppResult<i32> {
+    let mut config = load_config(&ctx.paths)?;
+    match name {
+        None => {
+            if ctx.json {
+                ctx.print_json(&json!({"default_profile": config.default_profile}));
+            } else if let Some(d) = &config.default_profile {
+                println!("Default profile: {d}");
+            } else {
+                println!("No default profile is set.");
+            }
+        }
+        Some(n) => {
+            let p = config.profile(n)?;
+            if !p.enabled {
+                return Err(AppError::usage(format!(
+                    "profile '{n}' is disabled; run `tt profile use {n}` first"
+                )));
+            }
+            config.default_profile = Some(n.to_string());
+            config.save(&ctx.paths.config_file)?;
+            if ctx.json {
+                ctx.print_json(&json!({"default_profile": n}));
+            } else {
+                println!("Default profile: {n}");
+            }
+        }
+    }
+    Ok(EXIT_OK)
+}
+
+pub fn cmd_profile_remove(ctx: &Ctx, name: &str) -> AppResult<i32> {
+    let mut config = load_config(&ctx.paths)?;
+    if !config.profiles.contains_key(name) {
+        return Err(AppError::usage(format!("unknown profile '{name}'")));
+    }
+    config.profiles.remove(name);
+    if config.default_profile.as_deref() == Some(name) {
+        config.default_profile = None;
+    }
+    let backend = default_backend();
+    let mut store = ScheduleStore::load(&ctx.paths.schedules_path())?;
+    let ids: Vec<u64> = store
+        .timers
+        .iter()
+        .filter(|t| t.profile == name)
+        .map(|t| t.id)
+        .collect();
+    for id in &ids {
+        let _ = backend.unregister(*id);
+        store.remove_id(*id);
+    }
+    if !ids.is_empty() {
+        store.save(&ctx.paths.schedules_path())?;
+    }
+    config.save(&ctx.paths.config_file)?;
+    if ctx.json {
+        ctx.print_json(&json!({"removed": name, "timers_removed": ids}));
+    } else {
+        println!("Removed profile {name}.");
+    }
+    Ok(EXIT_OK)
+}
+
+// ---------------- auth ----------------
+
+pub fn cmd_auth_login(ctx: &Ctx, profile_name: &str) -> AppResult<i32> {
+    let config = load_config(&ctx.paths)?;
+    let profile = config.profile(profile_name)?;
+    let meta = find_meta(&profile.provider).ok_or_else(|| {
+        AppError::usage(format!(
+            "provider '{}' is not supported by this build (Claude Code support arrives in M2)",
+            profile.provider
+        ))
+    })?;
+    if !meta.native_login {
+        return Err(AppError::usage(format!(
+            "provider '{}' has no native login wrapper",
+            meta.id
+        )));
+    }
+    match meta.id {
+        "codex" => {
+            let program = profile
+                .cli_path
+                .clone()
+                .unwrap_or_else(|| "codex".to_string());
+            if !ctx.json {
+                println!("Running: CODEX_HOME={} {} login", profile.auth_dir, program);
+            }
+            let mut spec = RunSpec::new(program.clone());
+            spec.args = vec!["login".into()];
+            spec.env = vec![("CODEX_HOME".into(), profile.auth_dir.clone())];
+            spec.timeout = Duration::from_secs(3600);
+            spec.inherit_stdio = true;
+            let out = run(&spec)?;
+            if !out.success {
+                return Err(AppError::runtime(
+                    "auth_login_failed",
+                    format!("{program} login exited with a non-zero status"),
+                ));
+            }
+            if ctx.json {
+                ctx.print_json(
+                    &json!({"profile": profile_name, "provider": "codex", "logged_in": true}),
+                );
+            }
+            Ok(EXIT_OK)
+        }
+        other => Err(AppError::usage(format!(
+            "native login for provider '{other}' is not implemented in this build"
+        ))),
+    }
+}
+
+// ---------------- doctor ----------------
+
+pub fn cmd_doctor(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
+    let config = load_config(&ctx.paths)?;
+    let explicit = !names.is_empty();
+    let targets: Vec<String> = if explicit {
+        let mut out = Vec::new();
+        for n in names {
+            config.profile(n)?;
+            out.push(n.clone());
+        }
+        out
+    } else {
+        config.profiles.keys().cloned().collect()
+    };
+
+    let backend = default_backend();
+    let mut any_fail = false;
+    let mut json_profiles = Vec::new();
+    let mut human = String::new();
+
+    if targets.is_empty() {
+        human.push_str("No profiles configured. Run `tt scan` or `tt profile add <name> --provider <provider>`.\n");
+    }
+
+    for name in &targets {
+        let profile = config.profiles.get(name).unwrap();
+        let mut checks: Vec<Value> = Vec::new();
+        let mut lines: Vec<String> = Vec::new();
+        let mut push = |name: &str,
+                        status: &str,
+                        detail: &str,
+                        checks: &mut Vec<Value>,
+                        lines: &mut Vec<String>| {
+            if status == "fail" {
+                any_fail = true;
+            }
+            checks.push(json!({"name": name, "status": status, "detail": detail}));
+            lines.push(format!(
+                "  {:<11} {:<5} {}",
+                name,
+                status.to_uppercase(),
+                detail
+            ));
+        };
+
+        if !profile.enabled && !explicit {
+            push(
+                "profile",
+                "skip",
+                "profile is disabled",
+                &mut checks,
+                &mut lines,
+            );
+        } else {
+            let program = profile
+                .cli_path
+                .clone()
+                .unwrap_or_else(|| "codex".to_string());
+            let mut spec = RunSpec::new(program.clone());
+            spec.args = vec!["--version".into()];
+            spec.env = vec![("CODEX_HOME".into(), profile.auth_dir.clone())];
+            spec.timeout = Duration::from_secs(5);
+            match run(&spec) {
+                Ok(out) if out.success => {
+                    let detail = out.stdout_lossy().trim().to_string();
+                    push(
+                        "cli",
+                        "ok",
+                        if detail.is_empty() {
+                            "found"
+                        } else {
+                            detail.as_str()
+                        },
+                        &mut checks,
+                        &mut lines,
+                    );
+                }
+                Ok(out) => push(
+                    "cli",
+                    "fail",
+                    &format!("`{program} --version` exited with {:?}", out.status_code),
+                    &mut checks,
+                    &mut lines,
+                ),
+                Err(e) => push("cli", "fail", &e.message, &mut checks, &mut lines),
+            }
+
+            let auth_file = codex::auth_path(Path::new(&profile.auth_dir));
+            if auth_file.is_file() {
+                push(
+                    "auth",
+                    "ok",
+                    &format!("readable: {}", auth_file.display()),
+                    &mut checks,
+                    &mut lines,
+                );
+            } else {
+                push(
+                    "auth",
+                    "fail",
+                    &format!(
+                        "auth.json not found in {}; run `tt auth login {name}`",
+                        profile.auth_dir
+                    ),
+                    &mut checks,
+                    &mut lines,
+                );
+            }
+
+            match read_profile_usage(profile) {
+                Ok(snap) => {
+                    let detail = if snap.session.is_some() {
+                        "usage source reachable; rolling session window present"
+                    } else {
+                        "usage source reachable; no rolling session window (weekly-only plan)"
+                    };
+                    push("usage", "ok", detail, &mut checks, &mut lines);
+                }
+                Err(e) => push("usage", "fail", &e.message, &mut checks, &mut lines),
+            }
+
+            match backend.available() {
+                Ok(()) => push("scheduler", "ok", backend.name(), &mut checks, &mut lines),
+                Err(msg) => push("scheduler", "warn", &msg, &mut checks, &mut lines),
+            }
+        }
+
+        human.push_str(&format!(
+            "{name} ({})\n{}\n\n",
+            profile.provider,
+            lines.join("\n")
+        ));
+        json_profiles.push(json!({"profile": name, "checks": checks}));
+    }
+
+    if ctx.json {
+        ctx.print_json(&json!({"profiles": json_profiles}));
+    } else {
+        titled_screen("Doctor", human.trim_end());
+    }
+    Ok(if any_fail { EXIT_FAILURE } else { EXIT_OK })
+}
+
+// ---------------- trigger ----------------
+
+pub fn cmd_trigger(
+    ctx: &Ctx,
+    profiles: &[String],
+    all: bool,
+    dry_run: bool,
+    timeout: Option<u64>,
+) -> AppResult<i32> {
+    let config = load_config(&ctx.paths)?;
+    let targets = config.resolve_targets(profiles, all, "tt t")?;
+    let mut reports = Vec::new();
+    for name in &targets {
+        let report = run_trigger_for_profile(ctx, &config, name, dry_run, timeout, true);
+        append_history(ctx, &config, &report);
+        reports.push(report);
+    }
+    let summary = ReportSummary::from_reports(&reports);
+    if ctx.json {
+        ctx.print_json(&json!({"reports": reports, "summary": summary}));
+    } else {
+        if reports.len() == 1 {
+            println!();
+            print!("{}", render_trigger_human(&reports[0]));
+        } else {
+            for r in &reports {
+                println!();
+                print!("{}", render_trigger_human(r));
+            }
+            println!();
+            println!("{}", render_summary(&summary));
+        }
+    }
+    Ok(summary.exit_code(&reports))
+}
+
+// ---------------- schedule ----------------
+
+fn timer_to_json(store_timer: &Timer, config: &Config) -> Value {
+    let disabled = config
+        .profiles
+        .get(&store_timer.profile)
+        .map(|p| !p.enabled)
+        .unwrap_or(true);
+    json!({
+        "id": store_timer.id,
+        "profile": store_timer.profile,
+        "kind": store_timer.kind.as_str(),
+        "spec": store_timer.spec,
+        "next_at": store_timer.next_at.with_timezone(&Local).to_rfc3339(),
+        "disabled": disabled,
+    })
+}
+
+fn schedule_list(ctx: &Ctx, config: &Config) -> AppResult<i32> {
+    let store = ScheduleStore::load(&ctx.paths.schedules_path())?;
+    if ctx.json {
+        let timers: Vec<Value> = store
+            .timers
+            .iter()
+            .map(|t| timer_to_json(t, config))
+            .collect();
+        ctx.print_json(&json!({"timers": timers}));
+    } else {
+        let description = "Timers";
+        if store.timers.is_empty() {
+            titled_screen(description, "No timers scheduled.");
+        } else {
+            let rows: Vec<Vec<String>> = store
+                .timers
+                .iter()
+                .map(|t| {
+                    vec![
+                        t.id.to_string(),
+                        t.profile.clone(),
+                        t.kind.as_str().to_string(),
+                        t.spec.clone(),
+                        format_local_hhmm(t.next_at),
+                    ]
+                })
+                .collect();
+            let body = table_unicode(&["ID", "PROFILE", "KIND", "SPEC", "NEXT"], &rows);
+            titled_screen(description, body.trim_end());
+        }
+    }
+    Ok(EXIT_OK)
+}
+
+fn schedule_remove(ctx: &Ctx, ids: &[String]) -> AppResult<i32> {
+    if ids.is_empty() {
+        return Err(AppError::usage("tt s remove requires at least one <ID>"));
+    }
+    let mut parsed = Vec::new();
+    for id in ids {
+        let n: u64 = id
+            .parse()
+            .map_err(|_| AppError::usage(format!("invalid timer id '{id}'")))?;
+        parsed.push(n);
+    }
+    let mut store = ScheduleStore::load(&ctx.paths.schedules_path())?;
+    for id in &parsed {
+        if store.timer(*id).is_none() {
+            return Err(AppError::usage(format!("unknown timer id {id}")));
+        }
+    }
+    let backend = default_backend();
+    for id in &parsed {
+        let _ = backend.unregister(*id);
+        store.remove_id(*id);
+    }
+    store.save(&ctx.paths.schedules_path())?;
+    if ctx.json {
+        ctx.print_json(&json!({"removed": parsed}));
+    } else {
+        println!(
+            "Removed timer{} {}.",
+            if parsed.len() == 1 { "" } else { "s" },
+            parsed
+                .iter()
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    Ok(EXIT_OK)
+}
+
+fn schedule_clear(ctx: &Ctx, config: &Config, profiles: &[String], all: bool) -> AppResult<i32> {
+    let targets: Vec<String> = if all {
+        if !profiles.is_empty() {
+            return Err(AppError::usage(
+                "tt s clear: pass profile names or --all, not both",
+            ));
+        }
+        config.profiles.keys().cloned().collect()
+    } else if profiles.is_empty() {
+        config.resolve_targets(&[], false, "tt s clear")?
+    } else {
+        for p in profiles {
+            config.profile(p)?;
+        }
+        profiles.to_vec()
+    };
+    let mut store = ScheduleStore::load(&ctx.paths.schedules_path())?;
+    let ids: Vec<u64> = store
+        .timers
+        .iter()
+        .filter(|t| targets.contains(&t.profile))
+        .map(|t| t.id)
+        .collect();
+    let backend = default_backend();
+    for id in &ids {
+        let _ = backend.unregister(*id);
+        store.remove_id(*id);
+    }
+    store.save(&ctx.paths.schedules_path())?;
+    if ctx.json {
+        ctx.print_json(&json!({"cleared": ids, "profiles": targets}));
+    } else {
+        println!("Cleared {} timer(s).", ids.len());
+    }
+    Ok(EXIT_OK)
+}
+
+fn advance_repeating(timer: &mut Timer, now: DateTime<Utc>) {
+    match timer.kind {
+        TimerKind::Daily => {
+            if let Some(minute) = timer.at_minute {
+                timer.next_at = next_daily_occurrence(minute, Local::now());
+            }
+        }
+        TimerKind::Every => {
+            let period = timer.period_seconds.unwrap_or(60).max(1) as i64;
+            let mut next = timer.next_at + ChronoDuration::seconds(period);
+            while next <= now {
+                next += ChronoDuration::seconds(period);
+            }
+            timer.next_at = next;
+        }
+        TimerKind::Once => {}
+    }
+}
+
+fn schedule_fire(ctx: &Ctx, config: &Config, id_str: &str) -> AppResult<i32> {
+    let id: u64 = id_str
+        .parse()
+        .map_err(|_| AppError::usage(format!("invalid timer id '{id_str}'")))?;
+    let mut store = ScheduleStore::load(&ctx.paths.schedules_path())?;
+    let timer = store
+        .timer(id)
+        .cloned()
+        .ok_or_else(|| AppError::usage(format!("unknown timer id {id}")))?;
+    let now = Utc::now();
+    if now + ChronoDuration::seconds(1) < timer.next_at {
+        return Err(AppError::usage(format!(
+            "timer {id} is not due until {}",
+            format_local_hhmm(timer.next_at)
+        )));
+    }
+    let at_label = format_local_hhmm(timer.next_at);
+    let profile_opt = config.profiles.get(&timer.profile);
+    let backend = default_backend();
+    let mut report: TriggerReport;
+
+    let profile_disabled = profile_opt.map(|p| !p.enabled).unwrap_or(true);
+    if profile_disabled {
+        let provider = profile_opt
+            .map(|p| p.provider.clone())
+            .unwrap_or_else(|| "unknown".into());
+        report = TriggerReport::base(&timer.profile, &provider);
+        report.result = "skipped".into();
+        report.skip_reason = Some(
+            if profile_opt.is_none() {
+                "profile_missing"
+            } else {
+                "profile_disabled"
+            }
+            .into(),
+        );
+        report.confirmed = None;
+    } else {
+        report = run_trigger_for_profile(ctx, config, &timer.profile, false, None, true);
+    }
+    append_history(ctx, config, &report);
+
+    match timer.kind {
+        TimerKind::Once => {
+            let _ = backend.unregister(id);
+            store.remove_id(id);
+        }
+        TimerKind::Daily | TimerKind::Every => {
+            if let Some(t) = store.timers.iter_mut().find(|t| t.id == id) {
+                advance_repeating(t, now);
+                let exe = std::env::current_exe().map_err(|e| {
+                    AppError::runtime(
+                        "scheduler_error",
+                        format!("could not locate tt executable: {e}"),
+                    )
+                })?;
+                backend.register(t, &exe)?;
+            }
+        }
+    }
+    store.save(&ctx.paths.schedules_path())?;
+
+    let summary = ReportSummary::from_reports(std::slice::from_ref(&report));
+    if ctx.json {
+        ctx.print_json(&json!({
+            "at": at_label,
+            "timer": timer_to_json(&timer, config),
+            "reports": [&report],
+            "summary": summary,
+        }));
+    } else {
+        println!();
+        print!("{}", render_trigger_human(&report));
+    }
+    Ok(summary.exit_code(std::slice::from_ref(&report)))
+}
+
+fn resolve_schedule_targets(
+    config: &Config,
+    profiles: &[String],
+    all: bool,
+) -> AppResult<Vec<String>> {
+    if all {
+        if !profiles.is_empty() {
+            return Err(AppError::usage(
+                "tt s: pass profile names or --all, not both",
+            ));
+        }
+        let enabled: Vec<String> = config
+            .profiles
+            .iter()
+            .filter(|(_, p)| p.enabled)
+            .map(|(n, _)| n.clone())
+            .collect();
+        if enabled.is_empty() {
+            return Err(AppError::usage(
+                "tt s: no enabled profiles; add or enable a profile first",
+            ));
+        }
+        return Ok(enabled);
+    }
+    config.resolve_targets(profiles, false, "tt s")
+}
+
+pub fn cmd_schedule(ctx: &Ctx, args: &[String], every: Option<&str>, all: bool) -> AppResult<i32> {
+    let config = load_config(&ctx.paths)?;
+    if args.is_empty() && every.is_none() && !all {
+        return schedule_list(ctx, &config);
+    }
+    match args[0].as_str() {
+        "remove" => {
+            if every.is_some() || all {
+                return Err(AppError::usage(
+                    "tt s remove <ID>... does not accept --every or --all",
+                ));
+            }
+            return schedule_remove(ctx, &args[1..]);
+        }
+        "clear" => {
+            if every.is_some() {
+                return Err(AppError::usage("tt s clear does not accept --every"));
+            }
+            return schedule_clear(ctx, &config, &args[1..], all);
+        }
+        "fire" => {
+            if every.is_some() || all || args.len() != 2 {
+                return Err(AppError::usage("internal: tt s fire <ID>"));
+            }
+            return schedule_fire(ctx, &config, &args[1]);
+        }
+        _ => {}
+    }
+
+    let now = Local::now();
+    let now_utc = now.with_timezone(&Utc);
+    let mut new_timers: Vec<Timer> = Vec::new();
+
+    if let Some(every_token) = every {
+        if args.iter().any(|a| looks_like_time(a)) {
+            return Err(AppError::usage(
+                "tt s --every: profiles come first, --every takes the duration only",
+            ));
+        }
+        let profiles = args.to_vec();
+        let targets = resolve_schedule_targets(&config, &profiles, all)?;
+        let secs = parse_duration(every_token).map_err(AppError::usage)?;
+        let period = effective_every_period(secs);
+        for profile in &targets {
+            new_timers.push(Timer {
+                id: 0,
+                profile: profile.clone(),
+                kind: TimerKind::Every,
+                spec: every_token.to_string(),
+                next_at: now_utc + ChronoDuration::seconds(period as i64),
+                at_minute: None,
+                period_seconds: Some(period),
+            });
+        }
+    } else {
+        let mut profiles: Vec<String> = Vec::new();
+        let mut times: Vec<String> = Vec::new();
+        let mut reached_times = false;
+        for token in args {
+            if !reached_times {
+                if looks_like_time(token) {
+                    reached_times = true;
+                    times.push(token.clone());
+                } else {
+                    profiles.push(token.clone());
+                }
+            } else {
+                if !looks_like_time(token) {
+                    return Err(AppError::usage(format!(
+                        "unexpected argument '{token}' after time values; profiles come first"
+                    )));
+                }
+                times.push(token.clone());
+            }
+        }
+        if times.is_empty() {
+            return Err(AppError::usage(
+                "tt s: no time specified; usage: tt s [PROFILE...] <TIME>... or tt s [PROFILE...] --every <DURATION>",
+            ));
+        }
+        let targets = resolve_schedule_targets(&config, &profiles, all)?;
+        for profile in &targets {
+            for token in &times {
+                if let Some(minute) = parse_absolute(token) {
+                    new_timers.push(Timer {
+                        id: 0,
+                        profile: profile.clone(),
+                        kind: TimerKind::Daily,
+                        spec: token.clone(),
+                        next_at: next_daily_occurrence(minute, now),
+                        at_minute: Some(minute),
+                        period_seconds: None,
+                    });
+                } else if let Ok(secs) = parse_duration(token) {
+                    new_timers.push(Timer {
+                        id: 0,
+                        profile: profile.clone(),
+                        kind: TimerKind::Once,
+                        spec: token.clone(),
+                        next_at: now_utc + ChronoDuration::seconds(secs as i64),
+                        at_minute: None,
+                        period_seconds: None,
+                    });
+                } else {
+                    return Err(AppError::usage(format!("invalid time '{token}'")));
+                }
+            }
+        }
+    }
+
+    let backend = default_backend();
+    let mut store = ScheduleStore::load(&ctx.paths.schedules_path())?;
+    let exe = std::env::current_exe().map_err(|e| {
+        AppError::runtime(
+            "scheduler_error",
+            format!("could not locate tt executable: {e}"),
+        )
+    })?;
+    let mut added_ids: Vec<u64> = Vec::new();
+    for mut timer in new_timers {
+        timer.id = store.next_id();
+        if let Err(e) = backend.register(&timer, &exe) {
+            for id in &added_ids {
+                let _ = backend.unregister(*id);
+                store.remove_id(*id);
+            }
+            return Err(e);
+        }
+        added_ids.push(timer.id);
+        store.timers.push(timer);
+    }
+    if let Err(e) = store.save(&ctx.paths.schedules_path()) {
+        for id in &added_ids {
+            let _ = backend.unregister(*id);
+        }
+        return Err(e);
+    }
+
+    let added: Vec<&Timer> = store
+        .timers
+        .iter()
+        .filter(|t| added_ids.contains(&t.id))
+        .collect();
+    if ctx.json {
+        let rows: Vec<Value> = added.iter().map(|t| timer_to_json(t, &config)).collect();
+        ctx.print_json(&json!({"added": rows}));
+    } else {
+        for t in &added {
+            println!(
+                "Scheduled {} for {}: {} (next at {}, timer {})",
+                t.kind.as_str(),
+                t.profile,
+                t.spec,
+                format_local_hhmm(t.next_at),
+                t.id
+            );
+        }
+    }
+    Ok(EXIT_OK)
+}

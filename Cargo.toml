@@ -1,0 +1,25 @@
+[package]
+name = "token-trigger"
+version = "0.1.0"
+edition = "2021"
+description = "Start subscription usage windows with a minimal request"
+license = "MIT"
+
+[[bin]]
+name = "tt"
+path = "src/main.rs"
+
+[lib]
+name = "token_trigger"
+path = "src/lib.rs"
+
+[dependencies]
+chrono = { version = "0.4", features = ["clock", "serde"] }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+ureq = { version = "2", features = ["json"] }
+
+[dev-dependencies]
+tempfile = "3"

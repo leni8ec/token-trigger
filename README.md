@@ -2,7 +2,7 @@
 
 > Start subscription usage windows for AI coding agents on your schedule — with the smallest possible request and an exact token bill.
 
-> **Status:** design decided (Rust); implementation not started. The documents below define what will be built; the [foundation plan](docs/initiatives/0001-foundation/PLAN.md) tracks delivery.
+> **Status:** M1 implementation in progress (Rust). The CLI builds and the offline test suite passes; live Codex account verification and release packaging are still pending. The [foundation plan](docs/initiatives/0001-foundation/PLAN.md) tracks delivery.
 
 ## Why
 
