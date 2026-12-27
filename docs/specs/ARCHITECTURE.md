@@ -136,6 +136,10 @@ Configuration shape:
 version = 1
 default_profile = "work"  # optional; a bare `tt t` or `tt s 100` targets it
 
+[providers.codex]          # optional provider-wide override set by `tt models set`
+model = "gpt-6-luna"
+effort = "low"
+
 # `auth_dir` is always an absolute path. When `tt profile add` is called
 # without `--auth-dir`, it is filled automatically with the managed
 # `accounts/<name>` path under the platform data directory.
@@ -160,7 +164,7 @@ auth_dir = "~/.claude"
 
 Optional per-profile keys are listed in FR-1.2. A `[defaults]` table holds timeouts and history toggle. Trigger tuning values such as the prompt default live beside the adapter defaults in code and are overridable per profile.
 
-Explicit profile settings override provider adapter defaults. The `[defaults]` table holds run-level settings only (timeouts, confirmation budget, history toggle). Each profile has an `enabled` flag, `true` when omitted. No command except `tt scan` reads candidate auth locations; every other command uses the configuration file only. The profile's `auth_dir` is always used explicitly, never an ambient provider variable.
+Explicit profile settings override provider-level overrides, which override provider adapter defaults. Provider overrides live in `[providers.<id>]` and are written by `tt models set` (both `model` and `effort` stored together) and removed by `tt models reset`; absence of the table means the adapter's built-in pair is used. The `[defaults]` table holds run-level settings only (timeouts, confirmation budget, history toggle). Each profile has an `enabled` flag, `true` when omitted. No command except `tt scan` reads candidate auth locations; every other command uses the configuration file only. The profile's `auth_dir` is always used explicitly, never an ambient provider variable.
 
 **`tt scan`.** The scanner runs only when invoked and:
 
@@ -243,7 +247,7 @@ A trigger is a synthetic request and must behave like one:
 - **Official CLI for triggers.** Provider terms, billing classification and tokenisation belong to the official client; TokenTrigger orchestrates it. Direct provider HTTP calls are not used as a trigger path.
 - **Auth directory as the profile identity.** Matches how Codex (`CODEX_HOME`) and Claude Code (`CLAUDE_CONFIG_DIR`) isolate accounts, including T3 Code account folders, without copying credentials. Configuration stores only the directory path; credentials stay in the provider's store and are read at runtime.
 - **No standalone authentication.** TokenTrigger does not implement its own OAuth login or token vault. A profile points at an existing auth directory, and creating a new login delegates to the provider's official CLI with that directory variable set.
-- **Static provider trigger defaults.** Each adapter compiles in the lightest model and lowest supported effort for its provider; defaults change only with a token-trigger release after verification. Per-profile `model` and `effort` override them, and when only `model` is set the adapter picks the lowest effort that model supports. No runtime cheapest-model lookup.
+- **Static provider trigger defaults with explicit overrides.** Each adapter compiles in the lightest model and lowest supported effort for its provider; defaults change only with a token-trigger release after verification. Users can replace a provider's default pair with `tt models set` (stored in `[providers.<id>]`, removed by `tt models reset`) and override it per profile with `model`/`effort`; when no effort is set anywhere the adapter picks the lowest effort that model supports. No runtime cheapest-model lookup.
 - **Guard-first execution.** No surrounding tool should trigger first and check later; status and trigger share the same normalized snapshot model.
 - **Evidence-based success.** A completed-turn proof event is mandatory, and confirmation is a usage re-read rather than trusting exit codes.
 - **TOML configuration with adapter-owned defaults.** One editable file, no database, easy inspection and versioning by the user.

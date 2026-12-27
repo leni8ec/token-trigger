@@ -27,7 +27,7 @@ Terms below are the canonical vocabulary for specifications, code and documentat
 
 ## Essential use cases
 
-1. **See what the trigger will send.** `tt models` lists each provider's built-in default model, default effort and fallback ladder, so the user knows what runs when no profile override is set.
+1. **See and tune what the trigger will send.** `tt models` lists each provider's default model, default effort, fallback ladder and source (`built-in` or `user`). `tt models set <provider> --model <model> --effort <level>` replaces a provider's default pair for all its profiles in one call, and `tt models reset <provider>` or `--all` restores the built-in defaults.
 2. **Find existing logins.** The user runs `tt scan`; TokenTrigger checks the standard locations and nearby auth folders, adds each new one as an enabled profile and reports what was added or already known. No other command touches the filesystem for accounts.
 3. **See where every account stands.** The user runs `tt list` and sees every configured profile with its enabled or disabled state and, for enabled profiles, whether the session window is idle or active, percent used, reset countdown and weekly usage. The default profile is marked. No quota is consumed.
 4. **Start a window without ceremony.** With a default set, or with one enabled profile, `tt t` with no arguments triggers it. The guard confirms the session window is idle, the trigger runs, and the report shows the reply and tokens spent.
@@ -55,7 +55,7 @@ These rules hold for every provider adapter and every interface (CLI now, tray o
 
 **In scope for the first releases**
 
-- Codex profiles: list, models, scan, guard, trigger, report, JSON output, dry run and custom auth directories.
+- Codex profiles: list, models (show, set provider override, reset), scan, guard, trigger, report, JSON output, dry run and custom auth directories.
 - Claude Code profiles: the same capabilities once a reliable subscription-billing trigger path is confirmed.
 - Explicit profile management: `tt scan`, folder-based `tt profile add`, `use` / `unuse` enable state, `profile default`, and login delegation to the official CLI.
 - Persistent per-profile timers through `tt schedule` / `tt s`: one-shot relative timers up to 24 hours, daily absolute times, and `--every` repeating intervals, executed by native OS scheduled tasks with the guard at every firing.

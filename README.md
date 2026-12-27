@@ -13,7 +13,7 @@ Subscription plans for Codex, Claude Code and similar coding agents use rolling 
 ## What it will do
 
 - **See every profile's quota** without spending tokens: session window state, percent used, reset countdown and weekly usage.
-- **Trigger a window on demand** with the cheapest request the official CLI allows: smallest prompt, lowest effort, cheapest model, no project rules, hooks, tools or saved session. The lightest model and lowest reasoning level are built into each provider adapter (`gpt-6-luna` at effort `none` for Codex, `haiku` at effort `low` for Claude Code) and updated with token-trigger releases; `--model` / `--effort` on `tt profile add` override them per profile.
+- **Trigger a window on demand** with the cheapest request the official CLI allows: smallest prompt, lowest effort, cheapest model, no project rules, hooks, tools or saved session. The lightest model and lowest reasoning level are built into each provider adapter (`gpt-6-luna` at effort `none` for Codex, `haiku` at effort `low` for Claude Code) and updated with token-trigger releases; `--model` / `--effort` on `tt profile add` override them per profile, and `tt models set codex --model ... --effort ...` replaces a provider's default pair for all its profiles (`tt models reset codex` or `--all` restores the built-in defaults). `tt models` shows the defaults and active overrides.
 - **Guard before spending**: if the session window is active, the weekly limit is exhausted, or the plan has no rolling session window, nothing is sent.
 - **Report what the trigger cost**: model reply, input tokens split into cached and uncached, output tokens, total, duration and window state before and after.
 - **Find existing logins on demand**: `tt scan` checks the standard locations and sibling auth folders (`~/.codex`, `~/.codex-*`, `~/.claude`, `~/.claude-*`, and the directory environment variables) and registers what it finds. Nothing scans silently on other commands. A new profile can be added with only a name and provider: `tt profile add work --provider codex` creates its auth folder under the app data directory for you, or `--auth-dir <path>` uses a folder you already have. `tt profile list` shows the full absolute folder path in its rightmost `AUTH DIR` column.
@@ -33,7 +33,10 @@ tt profile add personal --auth-dir ~/.codex-personal   # optional: use an existi
 tt profile default work    # make "work" the target of a bare `tt t` / `tt s 100`
 tt profile unuse old       # keep a profile configured but out of `--all`
 tt profile list            # full absolute AUTH DIR path in the rightmost column
-tt models                  # show built-in default model and effort per provider
+tt models                  # show defaults/overrides and source (built-in or user)
+tt models set codex --model gpt-6-luna --effort low   # full provider override (both required)
+tt models reset codex      # remove override, back to built-in defaults
+tt models reset --all      # remove every provider override
 tt list                    # read-only quota overview for configured profiles
 tt t                       # guard and start the default (or only) profile's window
 tt t work                  # target a profile by name

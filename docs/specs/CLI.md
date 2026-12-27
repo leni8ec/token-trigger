@@ -26,22 +26,23 @@ The executable is `tt`; `tokentrigger` is the same binary under its full name an
 
 ## Commands
 
-| Command                              | Aliases | Purpose                                                               | Billable                                  |
-| ------------------------------------ | ------- | --------------------------------------------------------------------- | ----------------------------------------- |
-| `tt list [PROFILE...]`               | `ls`    | List configured profiles with state and current usage windows         | No                                        |
-| `tt scan`                            |         | Find auth folders and add them as profiles                            | No                                        |
-| `tt models [PROVIDER...]`            |         | Show built-in default model and effort per provider                   | No                                        |
-| `tt trigger [PROFILE...]`            | `t`     | Guard and trigger one or more enabled profiles                        | Yes, only for eligible profiles           |
-| `tt schedule ...`                    | `s`     | Manage scheduled timers per profile                                   | Yes, at each firing for eligible profiles |
-| `tt profile list`                    | `pl`    | List configured profiles, state and default                           | No                                        |
-| `tt profile add <NAME>`              |         | Add a profile: managed auth folder by default, `--auth-dir` optional  | No                                        |
-| `tt profile use <NAME>`              |         | Enable a profile                                                      | No                                        |
-| `tt profile unuse <NAME>`            |         | Disable a profile                                                     | No                                        |
-| `tt profile default [NAME]`          |         | Set or show the default profile                                       | No                                        |
-| `tt profile remove <NAME>`           |         | Remove a profile from configuration                                   | No                                        |
-| `tt doctor [PROFILE...]`             | `d`     | Diagnose configuration, auth, CLI and usage access                    | No                                        |
-| `tt auth login <PROFILE>`            |         | Run the provider's native login CLI with the profile's auth directory | No                                        |
-
+| Command                     | Aliases | Purpose                                                               | Billable                                  |
+| --------------------------- | ------- | --------------------------------------------------------------------- | ----------------------------------------- |
+| `tt list [PROFILE...]`      | `ls`    | List configured profiles with state and current usage windows         | No                                        |
+| `tt scan`                   |         | Find auth folders and add them as profiles                            | No                                        |
+| `tt models [PROVIDER...]`   |         | Show built-in model defaults and provider overrides                   | No                                        |
+| `tt models set <PROVIDER>`  |         | Set a full provider override (`--model` and `--effort` required)      | No                                        |
+| `tt models reset`           |         | Reset a provider override (`<PROVIDER>`) or all overrides (`--all`)   | No                                        |
+| `tt trigger [PROFILE...]`   | `t`     | Guard and trigger one or more enabled profiles                        | Yes, only for eligible profiles           |
+| `tt schedule ...`           | `s`     | Manage scheduled timers per profile                                   | Yes, at each firing for eligible profiles |
+| `tt profile list`           | `pl`    | List configured profiles, state and default                           | No                                        |
+| `tt profile add <NAME>`     |         | Add a profile: managed auth folder by default, `--auth-dir` optional  | No                                        |
+| `tt profile use <NAME>`     |         | Enable a profile                                                      | No                                        |
+| `tt profile unuse <NAME>`   |         | Disable a profile                                                     | No                                        |
+| `tt profile default [NAME]` |         | Set or show the default profile                                       | No                                        |
+| `tt profile remove <NAME>`  |         | Remove a profile from configuration                                   | No                                        |
+| `tt doctor [PROFILE...]`    | `d`     | Diagnose configuration, auth, CLI and usage access                    | No                                        |
+| `tt auth login <PROFILE>`   |         | Run the provider's native login CLI with the profile's auth directory | No                                        |
 Only `tt scan` looks for new auth folders. Every other command works with the profiles already in the configuration file.
 
 ### `tt list`
@@ -105,22 +106,39 @@ Window fields: `kind` (`session`, `weekly`, `monthly`, or a provider-scoped name
 
 ```text
 tt models [PROVIDER...]
+tt models set <PROVIDER> --model <MODEL> --effort <LEVEL>
+tt models reset <PROVIDER>
+tt models reset --all
 ```
 
-Lists the built-in trigger defaults for every provider adapter present in the installed build (optional arguments filter by provider name). It reads static adapter metadata only: no configuration file, network call, provider CLI or billable request is needed. Unknown provider names exit 2. The table shows each provider's default model, default effort and the fallback ladder used when the default effort is not accepted; per-profile overrides are always `--model` / `--effort`.
+Lists the trigger model defaults for every provider adapter present in the installed build (optional arguments filter by provider name), or sets and resets provider-wide overrides. All forms read or write static metadata and configuration only: no provider CLI, network call or billable request is involved. Unknown provider names exit 2.
+
+**Listing.** The table shows each provider's effective provider-level default model and effort, the fallback ladder used when no effort is set anywhere, the source of the values and the available per-profile overrides:
 
 ```
 
 🎰 token-trigger
 
-Built-in trigger defaults: the lightest model and lowest supported effort per provider.
+Model defaults: lightest model and lowest supported effort per provider.
 
 
-PROVIDER  DEFAULT MODEL  EFFORT  FALLBACK       PROFILE OVERRIDES
-codex     gpt-6-luna     none    minimal, low   --model, --effort
+PROVIDER  MODEL      EFFORT  FALLBACK       SOURCE    PROFILE OVERRIDES
+codex     gpt-6-luna none    minimal, low   built-in  --model, --effort
 ```
 
-Claude Code appears in this table once its adapter ships in M2 (`haiku`, effort `low`, fallback `-`); candidate providers appear only after implementation. JSON shape: `{"providers":[{"provider":"codex","default_model":"gpt-6-luna","default_effort":"none","effort_fallback":["minimal","low"]}]}`.
+`SOURCE` is `built-in` or `user`. Claude Code appears in this table once its adapter ships in M2 (`haiku`, effort `low`, fallback `-`); candidate providers appear only after implementation. No timer or trigger runs when listing. JSON shape: `{"providers":[{"provider":"codex","model":"gpt-6-luna","effort":"none","effort_fallback":["minimal","low"],"source":"built-in"}]}`.
+
+**Setting an override.** `tt models set <PROVIDER> --model <MODEL> --effort <LEVEL>` is the single setter for a provider: both `--model` and `--effort` are required, and the call replaces the whole override for that provider atomically. There is no partial update form. The override is stored in the configuration as:
+
+```toml
+[providers.codex]
+model = "gpt-6-luna"
+effort = "low"
+```
+
+The override applies to every profile of that provider that does not set its own `model`/`effort`; explicit profile values still win. `set` never calls the provider, so a value that the provider rejects fails later at trigger time with the provider error. Success prints `Model override for codex: gpt-6-luna, effort low.`; with `--json`: `{"provider":"codex","model":"gpt-6-luna","effort":"low","source":"user"}`.
+
+**Resetting.** `tt models reset <PROVIDER>` removes that provider's override from the configuration and returns it to the built-in defaults. `tt models reset --all` removes every provider override. Resetting a provider without an override is a no-op with exit 0. `--json` returns `{"reset":["codex"]}` (or the list of providers actually cleared for `--all`). Profile-level `--model`/`--effort` values are never touched by `models reset`.
 
 ### `tt scan`
 
@@ -359,8 +377,8 @@ Checks without billable requests: configuration, provider CLI found and version 
 
 ### Planned commands
 
-- `tt watch [PROFILE...]` — foreground loop that triggers eligible profiles after their session window resets. Its contract will be specified after manual triggers are proven.
-- `tt reset` — list and explicitly spend provider reset credits. Out of the first releases.
+- `tt watch [PROFILE...]` — reset-anchored foreground loop that waits for the active session window to reset and then triggers through the guard. Optional Stage 5; its contract will be specified after manual and scheduled triggers are proven.
+- `tt redeem` — list and explicitly spend provider reset credits (banked credits that reset an exhausted limit early, e.g. Codex reset credits / Claude reset cards). Renamed from the earlier working name `tt reset` to avoid confusion with `tt models reset`. Out of the first releases.
 
 ## Exit codes
 
