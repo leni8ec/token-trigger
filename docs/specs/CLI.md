@@ -395,7 +395,11 @@ Higher severity wins: 1 over 3 over 0. A skip is an expected guard outcome, not 
 
 The full displayed program name is always `🎰 token-trigger` and carries the `🎰` icon wherever the name appears (help, version, README, titled screens). The short `tt` is only the command alias and is never combined with the icon.
 
-Running `tt` with no arguments prints the same help as `tt --help`. Help uses the standard screen layout: one blank line before the title line, then one blank line after the title, then the short description; content blocks (usage, commands, options) are preceded by two blank lines.
+Every help screen uses the same layout: one blank line before the title line, the title `🎰 token-trigger`, one blank line, a one-line description, then content blocks (usage, arguments, options, rules, examples) separated from the description and from each other by two blank lines. Help must succeed without configuration, network or provider CLI, and never creates files or spawns processes.
+
+### General help
+
+Running `tt` with no arguments prints the same general help as `tt --help`. General help stays short: identity, one-line purpose, command list with aliases, global options and a pointer to per-command help. Nuances such as the model resolution chain or the time grammar are intentionally not in general help.
 
 ```text
 
@@ -409,7 +413,7 @@ Usage: tt <COMMAND> [OPTIONS]
 Commands:
   list, ls           List profiles and usage windows without spending quota
   scan               Find existing auth folders and add them as profiles
-  models             Show built-in default model and effort per provider
+  models             Show, set or reset built-in model defaults per provider
   trigger, t         Guard and trigger one or more profiles
   schedule, s        Manage scheduled timers per profile
   profile, pl        Manage profiles: add, use, unuse, default, remove
@@ -423,6 +427,73 @@ Options:
   --verbose          Diagnostic detail on stderr (redacted)
   -h, --help         Show help
   -v, --version      Print version
+
+
+Run `tt <command> --help` for arguments, rules specific to that command, and examples.
 ```
 
-`-v` and `--version` print the identity and version, for example `🎰 token-trigger 0.1.0`. `tt <command> --help` describes that command's inputs and results. Help and version work with no configuration file present and no provider installed. Diagnostic verbosity is `--verbose` only; `-v` belongs to version.
+### Per-command help
+
+Every command and subcommand has self-contained `--help` (for example `tt models --help`, `tt models set --help`, `tt profile add --help`, `tt schedule remove --help`). Each screen must cover its purpose, synopsis, arguments and options, the behavioral nuances listed below, at least one concrete example and related commands. Exit codes are listed when the command can fail, skip or return special codes.
+
+| Help screen                                             | Nuances that must be documented there                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `tt --help`, `tt`                                       | Identity, short purpose, commands with aliases, global options, pointer to per-command help                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `tt list --help`                                        | Read-only; profile state enabled/disabled; disabled profiles are listed but never fetched; session/weekly/plan columns; `none` session; exit 1 if any enabled profile failed                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `tt scan --help`                                        | Only command that looks for auth folders; bounded locations (env overrides, home `.codex*` / `.claude*`, one child level, expected auth files); adds unknown folders as enabled profiles; existing profiles untouched; idempotent; no credential contents read, no network                                                                                                                                                                                                                                                                                                                                               |
+| `tt models --help`                                      | Table columns and `SOURCE` (`built-in` or `user`); provider overrides apply to all that provider's profiles without explicit values; full resolution chain **profile → provider override → built-in**; effort fallback ladder when effort is not set anywhere (`none` → `minimal` → `low` → provider minimum); provider filter; `--json`; points to `models set` / `models reset`                                                                                                                                                                                                                                        |
+| `tt models set --help`                                  | Single setter for a provider override; **both `--model` and `--effort` are required**; whole override replaced atomically; stored as `[providers.<id>]`; no partial update; no network validation (provider rejects later at trigger); profile values still win                                                                                                                                                                                                                                                                                                                                                          |
+| `tt models reset --help`                                | `reset <PROVIDER>` or `reset --all`; returns to built-in defaults; no-op with exit 0 when nothing to reset; profile-level `--model`/`--effort` are never touched; `--json`                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `tt trigger --help`                                     | Alias `t`; target resolution (named profiles, `--all` enabled only, no names → default → sole enabled → error; disabled named → error with `tt profile use` hint); guard rules and skip reasons; `--dry-run` prints the command and sends nothing; `--timeout`; proof and confirmation; report fields (input, cached, uncached, output, total); model/effort precedence summary pointing to `tt models --help`; exit codes 0/1/2/3                                                                                                                                                                                       |
+| `tt schedule --help`                                    | Alias `s`; bare `tt s` lists timers; **profiles first, then times**; positional time classification (separator `: . , -` = absolute daily local time; digits/units only = relative one-shot); bare digits are minutes (`100` = 1 h 40 min); units `d`, `h`, `m`; range 1 minute to 24 hours; `--every` repeats and only an exact 5-hour request gets the 60-second buffer (5 h 01 min); default/sole-enabled target resolution; timers stored per profile and registered with the native OS scheduler; disabled profiles skipped; missed firing runs once at next opportunity; canonical `HH:MM` display; no `--dry-run` |
+| `tt schedule remove --help`, `tt schedule clear --help` | Removing by ID or by profile / `--all`; unregisters the OS task; unknown ID or profile exits 2; profile removal removes its timers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `tt profile --help`                                     | Subcommand list and that profiles bind one auth folder and optional overrides                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `tt profile add --help`                                 | Managed folder default: `<platform data dir>/accounts/<name>` created automatically when `--auth-dir` is omitted (`--provider` required); `--auth-dir <PATH>` optional custom folder, provider auto-detected from `auth.json` / `.credentials.json` / `.claude.json` when `--provider` omitted; explicit `--provider` allows a missing custom folder; next step `tt auth login <name>`; `--model` / `--effort` override precedence (profile → provider override → built-in) and that unset means `auto`                                                                                                                  |
+| `tt profile list --help`                                | Columns `NAME PROVIDER STATE MODEL EFFORT AUTH DIR`; `AUTH DIR` is the rightmost column and always a full absolute path; `*` marks the default; `auto` for unset model/effort; `--json`                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `tt profile use --help`, `unuse --help`                 | Enables/disables; disabled profiles stay configured and keep timers, are excluded from `--all`, schedules and implicit targets; disabling the default clears it with a notice; idempotent; auth folder untouched                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `tt profile default --help`                             | Sets the default target for bare `tt t` and bare `tt s 100`; requires an existing enabled profile; without a name prints the current default; removing/disabling the default clears it                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `tt profile remove --help`                              | Removes configuration entry, stored timers and OS tasks; never touches the auth directory; clears default if it was the default                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `tt doctor --help`                                      | Non-billable checks (config, CLI, capability flags, auth readability, refresh, usage source, rolling window, native scheduler backend); disabled profiles skipped unless named; exit codes; suggests `tt scan` / `tt profile add` when empty                                                                                                                                                                                                                                                                                                                                                                             |
+| `tt auth login --help`                                  | Wrapper only, not TokenTrigger authentication; runs `CODEX_HOME=<auth_dir> codex login` (M1) or `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login` (M2); official CLI stores credentials in the persistent profile folder; several accounts = several profiles; TokenTrigger never asks for or stores tokens; default managed folder comes from `tt profile add`                                                                                                                                                                                                                                                           |
+
+Internal `tt s fire <ID>` is invoked by OS scheduled tasks and is intentionally hidden from general and command help; its contract stays in this document and in [ARCHITECTURE.md](ARCHITECTURE.md#scheduling).
+
+Example of a single-command help screen showing rules and precedence:
+
+```text
+
+🎰 token-trigger
+
+Set the default model and effort for all profiles of one provider.
+
+
+Usage: tt models set <PROVIDER> --model <MODEL> --effort <LEVEL>
+
+Arguments:
+  <PROVIDER>          Provider id (run `tt models` to see available providers)
+
+Options:
+  --model <MODEL>     Model for profiles without their own --model (required)
+  --effort <LEVEL>    Effort level for profiles without their own --effort (required)
+
+
+Rules:
+  Both --model and --effort are required; the whole provider override is replaced.
+  Stored in the config as [providers.<id>].
+  Resolution: profile value > provider override > built-in default.
+  Effort fallback ladder when effort is not set anywhere: none > minimal > low.
+  Explicit profile values always win and are never changed by `tt models reset`.
+  No provider CLI or network call is made; invalid values fail later at trigger time.
+
+
+Examples:
+  tt models set codex --model gpt-6-luna --effort low
+  tt models set codex --model gpt-6-luna --effort none
+
+
+See also:
+  tt models --help
+  tt models reset --help
+```
+
+`-v` and `--version` print the identity and version, for example `🎰 token-trigger 0.1.0`. Help and version work with no configuration file present and no provider installed. Diagnostic verbosity is `--verbose` only; `-v` belongs to version.
