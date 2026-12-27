@@ -78,6 +78,10 @@ enum Commands {
         #[command(subcommand)]
         cmd: AuthCmd,
     },
+    Purge {
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -129,6 +133,7 @@ fn canonical_command(token: &str) -> Option<&'static str> {
         "profile" | "pl" => Some("profile"),
         "doctor" | "d" => Some("doctor"),
         "auth" => Some("auth"),
+        "purge" => Some("purge"),
         _ => None,
     }
 }
@@ -296,6 +301,7 @@ fn dispatch(ctx: &Ctx, command: Commands) -> AppResult<i32> {
         Commands::Auth { cmd } => match cmd {
             AuthCmd::Login { profile } => commands::cmd_auth_login(ctx, &profile),
         },
+        Commands::Purge { yes } => commands::cmd_purge(ctx, yes),
     }
 }
 

@@ -2,8 +2,8 @@ use crate::config::{load_config, Config, Profile, ProviderOverride};
 use crate::error::{AppError, AppResult, EXIT_FAILURE, EXIT_OK};
 use crate::guard::{evaluate, Eligibility};
 use crate::paths::{absolute_string, ensure_dir, expand_path, Paths};
-use crate::providers::codex;
 use crate::providers::{all_meta, find_meta, resolve_model, ProviderMeta};
+use crate::providers::{claude, codex};
 use crate::report::{
     render_summary, render_trigger_human, ReportError, ReportSummary, TriggerReport,
 };
@@ -144,6 +144,7 @@ pub fn read_profile_usage(profile: &Profile) -> AppResult<UsageSnapshot> {
     })?;
     match meta.id {
         "codex" => codex::read_usage(Path::new(&profile.auth_dir), profile.cli_path.as_deref()),
+        "claude" => claude::read_usage(Path::new(&profile.auth_dir)),
         _ => Err(AppError::usage(format!(
             "provider '{}' is not supported by this build",
             meta.id
@@ -229,11 +230,21 @@ pub fn run_trigger_for_profile(
             );
         }
     };
-    let help = codex::probe_help(
-        profile.cli_path.as_deref().unwrap_or("codex"),
-        &profile.auth_dir,
-    );
-    let mut plan = match codex::prepare_trigger(name, profile, config, meta, help.as_deref()) {
+    let prepared = match meta.id {
+        "codex" => {
+            let help = codex::probe_help(
+                profile.cli_path.as_deref().unwrap_or("codex"),
+                &profile.auth_dir,
+            );
+            codex::prepare_trigger(name, profile, config, meta, help.as_deref())
+        }
+        "claude" => claude::prepare_trigger(profile, config),
+        _ => Err(AppError::usage(format!(
+            "provider '{}' is not supported by this build",
+            meta.id
+        ))),
+    };
+    let mut plan = match prepared {
         Ok(p) => p,
         Err(e) => return failed_report(name, &provider, &e.class, &e.message, window_before),
     };
@@ -257,7 +268,11 @@ pub fn run_trigger_for_profile(
         return r;
     }
 
-    let result = codex::execute_trigger(&plan);
+    let result = if provider == "claude" {
+        claude::execute_trigger(&plan)
+    } else {
+        codex::execute_trigger(&plan)
+    };
     let _ = fs::remove_dir_all(&plan.cwd);
     let (evidence, duration_ms) = match result {
         Ok(v) => v,
@@ -1008,7 +1023,7 @@ pub fn cmd_auth_login(ctx: &Ctx, profile_name: &str) -> AppResult<i32> {
     let profile = config.profile(profile_name)?;
     let meta = find_meta(&profile.provider).ok_or_else(|| {
         AppError::usage(format!(
-            "provider '{}' is not supported by this build (Claude Code support arrives in M2)",
+            "provider '{}' is not supported by this build",
             profile.provider
         ))
     })?;
@@ -1018,38 +1033,55 @@ pub fn cmd_auth_login(ctx: &Ctx, profile_name: &str) -> AppResult<i32> {
             meta.id
         )));
     }
-    match meta.id {
-        "codex" => {
-            let program = profile
-                .cli_path
-                .clone()
-                .unwrap_or_else(|| "codex".to_string());
-            if !ctx.json {
-                println!("Running: CODEX_HOME={} {} login", profile.auth_dir, program);
+    let (env_name, env_value, default_program, login_args): (&str, String, &str, Vec<&str>) =
+        match meta.id {
+            "codex" => (
+                "CODEX_HOME",
+                profile.auth_dir.clone(),
+                "codex",
+                vec!["login"],
+            ),
+            "claude" => (
+                "CLAUDE_CONFIG_DIR",
+                profile.auth_dir.clone(),
+                "claude",
+                vec!["auth", "login"],
+            ),
+            other => {
+                return Err(AppError::usage(format!(
+                    "native login for provider '{other}' is not implemented in this build"
+                )));
             }
-            let mut spec = RunSpec::new(program.clone());
-            spec.args = vec!["login".into()];
-            spec.env = vec![("CODEX_HOME".into(), profile.auth_dir.clone())];
-            spec.timeout = Duration::from_secs(3600);
-            spec.inherit_stdio = true;
-            let out = run(&spec)?;
-            if !out.success {
-                return Err(AppError::runtime(
-                    "auth_login_failed",
-                    format!("{program} login exited with a non-zero status"),
-                ));
-            }
-            if ctx.json {
-                ctx.print_json(
-                    &json!({"profile": profile_name, "provider": "codex", "logged_in": true}),
-                );
-            }
-            Ok(EXIT_OK)
-        }
-        other => Err(AppError::usage(format!(
-            "native login for provider '{other}' is not implemented in this build"
-        ))),
+        };
+    let program = profile
+        .cli_path
+        .clone()
+        .unwrap_or_else(|| default_program.to_string());
+    if !ctx.json {
+        println!(
+            "Running: {}={} {} {}",
+            env_name,
+            env_value,
+            program,
+            login_args.join(" ")
+        );
     }
+    let mut spec = RunSpec::new(program.clone());
+    spec.args = login_args.into_iter().map(|s| s.to_string()).collect();
+    spec.env = vec![(env_name.to_string(), env_value)];
+    spec.timeout = Duration::from_secs(3600);
+    spec.inherit_stdio = true;
+    let out = run(&spec)?;
+    if !out.success {
+        return Err(AppError::runtime(
+            "auth_login_failed",
+            format!("{program} login exited with a non-zero status"),
+        ));
+    }
+    if ctx.json {
+        ctx.print_json(&json!({"profile": profile_name, "provider": meta.id, "logged_in": true}));
+    }
+    Ok(EXIT_OK)
 }
 
 // ---------------- doctor ----------------
@@ -1107,10 +1139,13 @@ pub fn cmd_doctor(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
                 &mut lines,
             );
         } else {
-            let program = profile
-                .cli_path
-                .clone()
-                .unwrap_or_else(|| "codex".to_string());
+            let program = profile.cli_path.clone().unwrap_or_else(|| {
+                if profile.provider == "claude" {
+                    "claude".to_string()
+                } else {
+                    "codex".to_string()
+                }
+            });
             let mut spec = RunSpec::new(program.clone());
             spec.args = vec!["--version".into()];
             spec.env = vec![("CODEX_HOME".into(), profile.auth_dir.clone())];
@@ -1140,26 +1175,20 @@ pub fn cmd_doctor(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
                 Err(e) => push("cli", "fail", &e.message, &mut checks, &mut lines),
             }
 
-            let auth_file = codex::auth_path(Path::new(&profile.auth_dir));
-            if auth_file.is_file() {
-                push(
+            let auth_check = if profile.provider == "claude" {
+                claude::check_auth(Path::new(&profile.auth_dir))
+            } else {
+                codex::check_auth(Path::new(&profile.auth_dir))
+            };
+            match auth_check {
+                Ok(()) => push(
                     "auth",
                     "ok",
-                    &format!("readable: {}", auth_file.display()),
+                    &format!("credentials readable in {}", profile.auth_dir),
                     &mut checks,
                     &mut lines,
-                );
-            } else {
-                push(
-                    "auth",
-                    "fail",
-                    &format!(
-                        "auth.json not found in {}; run `tt auth login {name}`",
-                        profile.auth_dir
-                    ),
-                    &mut checks,
-                    &mut lines,
-                );
+                ),
+                Err(msg) => push("auth", "fail", &msg, &mut checks, &mut lines),
             }
 
             match read_profile_usage(profile) {
@@ -1230,6 +1259,95 @@ pub fn cmd_trigger(
         }
     }
     Ok(summary.exit_code(&reports))
+}
+
+// ---------------- purge ----------------
+
+pub fn cmd_purge(ctx: &Ctx, yes: bool) -> AppResult<i32> {
+    let config_path = ctx.paths.config_file.clone();
+    let state_dir = ctx.paths.state_dir.clone();
+    let accounts_dir = ctx.paths.accounts_dir();
+    let data_dir = ctx.paths.data_dir.clone();
+    let backend = default_backend();
+    let store = ScheduleStore::load(&ctx.paths.schedules_path()).unwrap_or_default();
+    let task_ids: Vec<u64> = store.timers.iter().map(|t| t.id).collect();
+
+    let has_any =
+        config_path.exists() || state_dir.exists() || accounts_dir.exists() || !task_ids.is_empty();
+    if !has_any {
+        if ctx.json {
+            ctx.print_json(&json!({
+                "config": false,
+                "state_dir": false,
+                "accounts_dir": false,
+                "tasks": []
+            }));
+        } else {
+            println!("Nothing to remove.");
+        }
+        return Ok(EXIT_OK);
+    }
+
+    if ctx.json && !yes {
+        return Err(AppError::usage(
+            "tt purge --json requires --yes (no interactive prompt in JSON mode)",
+        ));
+    }
+    if !yes {
+        println!("\nThis will remove token-trigger program data:");
+        println!("  config:            {}", config_path.display());
+        println!("  state:             {}", state_dir.display());
+        println!("  managed accounts:  {}", accounts_dir.display());
+        if !task_ids.is_empty() {
+            println!("  scheduled tasks:   {}", task_ids.len());
+        }
+        println!("Custom auth folders (--auth-dir or ~/.codex, ~/.claude) are not touched.");
+        print!("\nContinue? [y/N] ");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let mut answer = String::new();
+        std::io::stdin()
+            .read_line(&mut answer)
+            .map_err(|e| AppError::runtime("io", format!("could not read confirmation: {e}")))?;
+        let answer = answer.trim().to_lowercase();
+        if answer != "y" && answer != "yes" {
+            return Err(AppError::usage("purge cancelled"));
+        }
+    }
+
+    for id in &task_ids {
+        let _ = backend.unregister(*id);
+    }
+
+    let config_removed = if config_path.exists() {
+        fs::remove_file(&config_path).is_ok()
+    } else {
+        false
+    };
+    let state_removed = if state_dir.exists() {
+        fs::remove_dir_all(&state_dir).is_ok()
+    } else {
+        false
+    };
+    let accounts_removed = if accounts_dir.exists() {
+        fs::remove_dir_all(&accounts_dir).is_ok()
+    } else {
+        false
+    };
+    if accounts_removed {
+        let _ = fs::remove_dir(&data_dir);
+    }
+
+    if ctx.json {
+        ctx.print_json(&json!({
+            "config": config_removed,
+            "state_dir": state_removed,
+            "accounts_dir": accounts_removed,
+            "tasks": task_ids
+        }));
+    } else {
+        println!("Purged token-trigger data.");
+    }
+    Ok(EXIT_OK)
 }
 
 // ---------------- schedule ----------------
@@ -1389,7 +1507,8 @@ fn schedule_fire(ctx: &Ctx, config: &Config, id_str: &str) -> AppResult<i32> {
         .cloned()
         .ok_or_else(|| AppError::usage(format!("unknown timer id {id}")))?;
     let now = Utc::now();
-    if now + ChronoDuration::seconds(1) < timer.next_at {
+    // OS schedulers have minute precision and may start up to 59 seconds early.
+    if now + ChronoDuration::seconds(60) < timer.next_at {
         return Err(AppError::usage(format!(
             "timer {id} is not due until {}",
             format_local_hhmm(timer.next_at)

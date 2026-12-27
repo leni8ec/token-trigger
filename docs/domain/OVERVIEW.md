@@ -60,7 +60,7 @@ These rules hold for every provider adapter and every interface (CLI now, tray o
 - Explicit profile management: `tt scan`, folder-based `tt profile add`, `use` / `unuse` enable state, `profile default`, and login delegation to the official CLI.
 - Persistent per-profile timers through `tt schedule` / `tt s`: one-shot relative timers up to 24 hours, daily absolute times, and `--every` repeating intervals, executed by native OS scheduled tasks with the guard at every firing.
 - Program identity `🎰 token-trigger`: the full name with the icon appears in help (also shown by bare `tt`), `--version` / `-v`, titled screens and README; `tt` is only the command alias and never carries the icon.
-- Local history of trigger reports and a diagnostic command that never spends quota.
+- Local history of trigger reports, a diagnostic command that never spends quota, `tt purge` for removing all program data safely, and a canonical `token-trigger` binary with a `tt` shim.
 
 **Later, after the core CLI is proven**
 

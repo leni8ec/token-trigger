@@ -2,7 +2,7 @@
 
 > Start subscription usage windows for AI coding agents on your schedule — with the smallest possible request and an exact token bill.
 
-> **Status:** M1 implementation in progress (Rust). The CLI builds and the offline test suite passes; live Codex account verification and release packaging are still pending. The [foundation plan](docs/initiatives/0001-foundation/PLAN.md) tracks delivery.
+> **Status:** M1/M2 implementation in progress (Rust). The CLI builds on Windows, WSL Ubuntu and macOS; the offline test suite (30 tests) passes everywhere. Live Codex reading and guard skips are verified on real profiles; live trigger anchoring, Claude subscription verification and release packaging are still pending. The [foundation plan](docs/initiatives/0001-foundation/PLAN.md) tracks delivery.
 
 ## Why
 
@@ -19,11 +19,11 @@ Subscription plans for Codex, Claude Code and similar coding agents use rolling 
 - **Find existing logins on demand**: `tt scan` checks the standard locations and sibling auth folders (`~/.codex`, `~/.codex-*`, `~/.claude`, `~/.claude-*`, and the directory environment variables) and registers what it finds. Nothing scans silently on other commands. A new profile can be added with only a name and provider: `tt profile add work --provider codex` creates its auth folder under the app data directory for you, or `--auth-dir <path>` uses a folder you already have. `tt profile list` shows the full absolute folder path in its rightmost `AUTH DIR` column.
 - **Control what is active**: `tt profile use` / `unuse` turn profiles on and off; `--all` only touches enabled ones and `tt list` shows each state. `tt profile default <name>` picks the target of a bare `tt t`; with a single account, `tt t` already needs no arguments.
 - **Schedule launches**: `tt schedule` (alias `s`) stores timers per profile and registers them with the native OS scheduler (Windows Task Scheduler, macOS launchd, Linux systemd user timers) — no TokenTrigger background process. Relative timers are one-shot (`tt s work 100` = in 1 h 40 min, `tt s work 30m`, max 24 h); absolute times are daily (`tt s work 6.00 14:30`); `tt s work --every 5h` repeats, with a 60-second buffer only when the requested interval is exactly 5 hours (so it fires every 5 h 01 min). `tt s` lists timers.
-- **Use native authentication**: 🎰 token-trigger never owns credentials and implements no login of its own for any provider. `tt auth login <profile>` launches the provider's official CLI login (for example `codex login`, or `claude auth login`) with that profile's auth directory set; the official CLI creates the credential files in that persistent folder. It exists for Codex in M1 and for Claude Code when the Claude adapter arrives in M2. Several accounts of one provider are just several profiles, each with its own folder (`tt profile add work --provider codex`, then `tt auth login work`).
+- **Use native authentication**: 🎰 token-trigger never owns credentials and implements no login of its own for any provider. `tt auth login <profile>` launches the provider's official CLI login (for example `codex login`, or `claude auth login`) with that profile's auth directory set; the official CLI creates the credential files in that persistent folder. It supports Codex and Claude Code profiles. Several accounts of one provider are just several profiles, each with its own folder (`tt profile add work --provider codex`, then `tt auth login work`).
 
 ## Planned usage
 
-The binary is `tt`, also installed as `tokentrigger`. Commands and output are specified in [docs/specs/CLI.md](docs/specs/CLI.md).
+The canonical binary is `token-trigger`; `tt` is a shim that forwards to it. Commands and output are specified in [docs/specs/CLI.md](docs/specs/CLI.md).
 
 ```sh
 tt scan                    # find existing auth folders and add them as profiles
@@ -48,6 +48,7 @@ tt s work --every 5h       # repeat every 5 h 01 min for work (buffer only for e
 tt s --all --every 2h      # repeat every 2 h for all enabled profiles
 tt s                       # list timers with canonical HH:MM next time
 tt s remove 1              # remove a timer and its OS scheduled task
+tt purge --yes             # remove all token-trigger config, state, managed accounts and tasks
 ```
 
 Illustrative trigger report for one profile:
@@ -66,12 +67,12 @@ The figures are illustrative and follow the founding Codex measurement (~11.8k i
 
 ## Providers
 
-| Provider                                              | Status                     | Notes                                                                                                                                                                                         |
-| ----------------------------------------------------- | -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| OpenAI Codex                                          | First milestone            | Headless `codex exec --ephemeral --json`; usage via Codex app-server or usage endpoint; auth directory `CODEX_HOME`                                                                           |
-| Claude Code                                           | Second milestone           | Five-hour window on Pro/Max (Ultra has weekly only); usage endpoint is zero-quota; trigger runs the official CLI only: headless print mode is verified first, interactive PTY is the fallback |
-| OpenCode Go, Google Antigravity, Z.ai GLM Coding Plan | Candidates                 | Rolling windows exist; each needs its usage read, trigger and token accounting verified before support                                                                                        |
-| Cursor, GitHub Copilot, Grok Build                    | Not planned for triggering | Fixed monthly or weekly pools; a first request does not start a new allowance                                                                                                                 |
+| Provider                                              | Status                                 | Notes                                                                                                                                                                                         |
+| ----------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OpenAI Codex                                          | First milestone                        | Headless `codex exec --ephemeral --json`; usage via Codex app-server or usage endpoint; auth directory `CODEX_HOME`                                                                           |
+| Claude Code                                           | Implemented, live verification pending | `haiku` at `low`; usage endpoint is zero-quota; native `claude auth login`; official CLI headless print mode; interactive PTY fallback still pending live verification                        |
+| OpenCode Go, Google Antigravity, Z.ai GLM Coding Plan | Candidates                             | Rolling windows exist; each needs its usage read, trigger and token accounting verified before support                                                                                        |
+| Cursor, GitHub Copilot, Grok Build                    | Not planned for triggering             | Fixed monthly or weekly pools; a first request does not start a new allowance                                                                                                                 |
 
 Provider details and evidence: [docs/specs/PROVIDERS.md](docs/specs/PROVIDERS.md) and [docs/research/providers.md](docs/research/providers.md).
 

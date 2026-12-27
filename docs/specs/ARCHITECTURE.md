@@ -4,7 +4,7 @@ This document defines the structure of TokenTrigger, the responsibilities of its
 
 ## Shape of the system
 
-TokenTrigger is one native executable with a library core and a thin CLI front end. The core is UI-agnostic so a watcher or tray application can reuse it later.
+TokenTrigger is one native executable, `token-trigger`, with a library core and a thin CLI front end. `tt` is a small shim that execs `token-trigger` with the same arguments; all examples use the shim. The binary ships a second target `tt` for that purpose. The core is UI-agnostic so a watcher or tray application can reuse it later.
 
 ```text
               +-----------------------------------------------+
@@ -253,6 +253,7 @@ A trigger is a synthetic request and must behave like one:
 - **TOML configuration with adapter-owned defaults.** One editable file, no database, easy inspection and versioning by the user.
 - **Explicit `tt scan`, enable/disable state and selectable default.** Scanning happens only when the user runs `tt scan`; it adds findings to configuration. `profile use` / `unuse` control whether a profile participates in `--all` and implicit targets; `profile default` (or the sole enabled profile) is what `tt t` uses without arguments. Runtime commands never scan the filesystem.
 - **Persistent timers executed by native OS schedulers.** `tt schedule` stores per-profile one-shot relative timers (max 24 h, bare numbers are minutes), daily absolute times and `--every` repeating timers (only an exact 5-hour interval gets a 60-second buffer); `tt s` lists them and OS tasks run `tt s fire <ID>` through the guarded trigger pipeline. No TokenTrigger daemon, no autostart entry, no schedule dry-run; a reset-anchored watcher and tray come later.
+- **`tt purge`.** The only destructive data command: unregisters native tasks, removes config, state and managed `accounts`; custom auth folders and the executable are untouched. Requires interactive confirmation or `--yes`.
 - **Program identity.** Full displayed name `🎰 token-trigger` with the `🎰` icon in help, version, titled screens and README; the short `tt` alias never carries the icon; `tt` with no arguments prints help; `-v` is version and `--verbose` is diagnostics.
 - **Provider classification by window length.** Providers have changed which window occupies `primary_window`; length is the stable discriminator.
 

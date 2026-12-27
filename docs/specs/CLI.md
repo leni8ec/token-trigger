@@ -1,6 +1,6 @@
 # CLI contract
 
-The executable is `tt`; `tokentrigger` is the same binary under its full name and is used in help headings. This document is the contract for commands, options, output shapes and exit codes. Provider mechanics are in [PROVIDERS.md](PROVIDERS.md).
+The canonical executable is `token-trigger`; `tt` is a small shim that forwards every invocation to `token-trigger`, and all examples below use that shim. The displayed program name is `🎰 token-trigger`. This document is the contract for commands, options, output shapes and exit codes. Provider mechanics are in [PROVIDERS.md](PROVIDERS.md).
 
 ## Conventions
 
@@ -43,6 +43,7 @@ The executable is `tt`; `tokentrigger` is the same binary under its full name an
 | `tt profile remove <NAME>`  |         | Remove a profile from configuration                                   | No                                        |
 | `tt doctor [PROFILE...]`    | `d`     | Diagnose configuration, auth, CLI and usage access                    | No                                        |
 | `tt auth login <PROFILE>`   |         | Run the provider's native login CLI with the profile's auth directory | No                                        |
+| `tt purge [--yes]`          |         | Remove all token-trigger program data                                 | No                                        |
 Only `tt scan` looks for new auth folders. Every other command works with the profiles already in the configuration file.
 
 ### `tt list`
@@ -126,7 +127,7 @@ PROVIDER  MODEL      EFFORT  FALLBACK       SOURCE    PROFILE OVERRIDES
 codex     gpt-6-luna none    minimal, low   built-in  --model, --effort
 ```
 
-`SOURCE` is `built-in` or `user`. Claude Code appears in this table once its adapter ships in M2 (`haiku`, effort `low`, fallback `-`); candidate providers appear only after implementation. No timer or trigger runs when listing. JSON shape: `{"providers":[{"provider":"codex","model":"gpt-6-luna","effort":"none","effort_fallback":["minimal","low"],"source":"built-in"}]}`.
+`SOURCE` is `built-in` or `user`. Claude Code appears with `haiku`, effort `low`, fallback `-`; candidate providers appear only after implementation. No timer or trigger runs when listing. JSON shape: `{"providers":[{"provider":"codex","model":"gpt-6-luna","effort":"none","effort_fallback":["minimal","low"],"source":"built-in"}]}`.
 
 **Setting an override.** `tt models set <PROVIDER> --model <MODEL> --effort <LEVEL>` is the single setter for a provider: both `--model` and `--effort` are required, and the call replaces the whole override for that provider atomically. There is no partial update form. The override is stored in the configuration as:
 
@@ -373,7 +374,17 @@ Checks without billable requests: configuration, provider CLI found and version 
 
 ### `tt auth login`
 
-`tt auth login <PROFILE>` runs the provider's native login command attached to the current terminal with the profile's auth directory variable set: `CODEX_HOME=<auth_dir> codex login` for Codex, `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login` for Claude Code. It prints the command first. This is not TokenTrigger authentication: the official CLI performs the whole login and stores credentials in its own directory; TokenTrigger never asks for, prints or stores a token. Profiles whose provider has no native CLI login wrapper fail with exit 2. The command is part of M1 for Codex profiles and is enabled for Claude Code profiles from M2; TokenTrigger never implements its own login for either provider. Multiple accounts of one provider are simply several enabled profiles pointing at different auth directories: either a managed `accounts/<name>` folder created by `tt profile add <name> --provider <provider>`, or a custom folder. The credentials are created and stored by the official CLI in that persistent directory, never in a temporary folder. An unknown profile exits 2; the profile's auth directory is passed through even if it does not exist yet, in which case the official CLI creates it.
+`tt auth login <PROFILE>` runs the provider's native login command attached to the current terminal with the profile's auth directory variable set: `CODEX_HOME=<auth_dir> codex login` for Codex, `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login` for Claude Code. It prints the command first. This is not TokenTrigger authentication: the official CLI performs the whole login and stores credentials in its own directory; TokenTrigger never asks for, prints or stores a token. Profiles whose provider has no native CLI login wrapper fail with exit 2. The command supports Codex and Claude Code profiles; TokenTrigger never implements its own login for either provider. Multiple accounts of one provider are simply several enabled profiles pointing at different auth directories: either a managed `accounts/<name>` folder created by `tt profile add <name> --provider <provider>`, or a custom folder. The credentials are created and stored by the official CLI in that persistent directory, never in a temporary folder. An unknown profile exits 2; the profile's auth directory is passed through even if it does not exist yet, in which case the official CLI creates it.
+
+### `tt purge`
+
+```text
+tt purge [--yes]
+```
+
+Removes all TokenTrigger program data after unregistering its native OS scheduled tasks: the configuration file, the state directory (history, retry state, schedules, locks), and the managed accounts directory (`<data dir>/accounts` with all folders created by `tt profile add`). It never touches custom auth folders (`--auth-dir` profiles or discovered folders such as `~/.codex`, `~/.claude`) and never removes the executable.
+
+Without `--yes` / `-y` an interactive `[y/N]` confirmation is required; declining exits 2. `--json` requires `--yes` and prints a summary such as `{"config":true,"state_dir":true,"accounts_dir":true,"tasks":[1]}`. With nothing to remove it prints `Nothing to remove.` and exits 0.
 
 ### Planned commands
 
@@ -419,6 +430,7 @@ Commands:
   profile, pl        Manage profiles: add, use, unuse, default, remove
   doctor, d          Diagnose configuration, auth and provider access
   auth               Run the provider's native login for a profile
+  purge              Remove all token-trigger program data
 
 Options:
   --config <PATH>    Use this configuration file
@@ -454,7 +466,8 @@ Every command and subcommand has self-contained `--help` with `-h` as an alias (
 | `tt profile default --help`                             | Sets the default target for bare `tt t` and bare `tt s 100`; requires an existing enabled profile; without a name prints the current default; removing/disabling the default clears it                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `tt profile remove --help`                              | Removes configuration entry, stored timers and OS tasks; never touches the auth directory; clears default if it was the default                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `tt doctor --help`                                      | Non-billable checks (config, CLI, capability flags, auth readability, refresh, usage source, rolling window, native scheduler backend); disabled profiles skipped unless named; exit codes; suggests `tt scan` / `tt profile add` when empty                                                                                                                                                                                                                                                                                                                                                                             |
-| `tt auth login --help`                                  | Wrapper only, not TokenTrigger authentication; runs `CODEX_HOME=<auth_dir> codex login` (M1) or `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login` (M2); official CLI stores credentials in the persistent profile folder; several accounts = several profiles; TokenTrigger never asks for or stores tokens; default managed folder comes from `tt profile add`                                                                                                                                                                                                                                                           |
+| `tt auth login --help`                                  | Wrapper only, not TokenTrigger authentication; runs `CODEX_HOME=<auth_dir> codex login` or `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login`; official CLI stores credentials in the persistent profile folder; several accounts = several profiles; TokenTrigger never asks for or stores tokens; default managed folder comes from `tt profile add`                                                                                                                                                                                                                                                                     |
+| `tt purge --help`                                       | Removes config, state, managed accounts and OS tasks; never touches custom auth folders or the executable; `--yes` skips confirmation; `--json` requires `--yes`; declining exits 2                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 Internal `tt s fire <ID>` is invoked by OS scheduled tasks and is intentionally hidden from general and command help; its contract stays in this document and in [ARCHITECTURE.md](ARCHITECTURE.md#scheduling).
 

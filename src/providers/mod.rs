@@ -1,10 +1,14 @@
 use crate::config::{Config, Profile};
 use crate::error::{AppError, AppResult};
 
+pub mod claude;
 pub mod codex;
+pub mod common;
 
 pub const CODEX_MODEL: &str = "gpt-6-luna";
 pub const CODEX_EFFORT: &str = "none";
+pub const CLAUDE_MODEL: &str = "haiku";
+pub const CLAUDE_EFFORT: &str = "low";
 
 #[derive(Debug, Clone, Copy)]
 pub struct ProviderMeta {
@@ -27,9 +31,19 @@ pub const CODEX_META: ProviderMeta = ProviderMeta {
     native_login: true,
 };
 
+pub const CLAUDE_META: ProviderMeta = ProviderMeta {
+    id: "claude",
+    display_name: "Claude Code",
+    default_model: CLAUDE_MODEL,
+    default_effort: CLAUDE_EFFORT,
+    effort_fallback: &[],
+    supports_auth_dir: true,
+    native_login: true,
+};
+
 /// Provider adapters present in this build.
 pub fn all_meta() -> &'static [ProviderMeta] {
-    &[CODEX_META]
+    &[CODEX_META, CLAUDE_META]
 }
 
 pub fn find_meta(id: &str) -> Option<&'static ProviderMeta> {

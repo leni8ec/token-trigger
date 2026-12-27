@@ -118,8 +118,76 @@ fn safe_env_keys() -> &'static [&'static str] {
     ]
 }
 
+/// Resolve a program name to an executable, handling Windows `.cmd`/`.bat` shims.
+/// Returns (program, prefix_args).
+pub fn resolve_invocation(program: &str) -> (PathBuf, Vec<String>) {
+    #[cfg(windows)]
+    {
+        let path = PathBuf::from(program);
+        let try_direct = |p: &std::path::Path| -> Option<PathBuf> {
+            if p.is_file() {
+                Some(p.to_path_buf())
+            } else {
+                None
+            }
+        };
+        let exts: Vec<String> = std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+            .split(';')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_lowercase())
+            .collect();
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if path.components().count() > 1 || path.is_absolute() {
+            if path.extension().is_none() {
+                for ext in &exts {
+                    candidates.push(PathBuf::from(format!("{program}{ext}")));
+                }
+            }
+            candidates.push(path.clone());
+        } else if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                if path.extension().is_some() {
+                    candidates.push(dir.join(program));
+                } else {
+                    for ext in &exts {
+                        candidates.push(dir.join(format!("{program}{ext}")));
+                    }
+                    candidates.push(dir.join(program));
+                }
+            }
+        }
+        for cand in candidates {
+            if let Some(found) = try_direct(&cand) {
+                let is_batch = found
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| {
+                        let e = e.to_lowercase();
+                        e == "cmd" || e == "bat"
+                    })
+                    .unwrap_or(false);
+                if is_batch {
+                    return (
+                        PathBuf::from("cmd.exe"),
+                        vec!["/C".into(), found.to_string_lossy().to_string()],
+                    );
+                }
+                return (found, Vec::new());
+            }
+        }
+        return (path, Vec::new());
+    }
+    #[cfg(not(windows))]
+    {
+        (PathBuf::from(program), Vec::new())
+    }
+}
+
 pub fn run(spec: &RunSpec) -> AppResult<CmdOutput> {
-    let mut cmd = Command::new(&spec.program);
+    let (program, prefix_args) = resolve_invocation(&spec.program);
+    let mut cmd = Command::new(&program);
+    cmd.args(&prefix_args);
     cmd.args(&spec.args);
     if spec.clear_env {
         cmd.env_clear();

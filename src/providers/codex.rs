@@ -1,5 +1,6 @@
 use crate::config::Profile;
 use crate::error::{AppError, AppResult};
+use crate::providers::common::{truncate_reply, TempWorkspace, TriggerEvidence, TriggerPlan};
 use crate::providers::{resolve_model, ProviderMeta};
 use crate::report::TokenCounters;
 use crate::runner::{run, RunSpec};
@@ -29,6 +30,10 @@ pub struct CodexAuth {
 
 pub fn auth_path(auth_dir: &Path) -> PathBuf {
     auth_dir.join("auth.json")
+}
+
+pub fn check_auth(auth_dir: &Path) -> Result<(), String> {
+    load_auth(auth_dir).map(|_| ()).map_err(|e| e.message)
 }
 
 pub fn load_auth(auth_dir: &Path) -> AppResult<CodexAuth> {
@@ -489,7 +494,9 @@ pub fn normalize_app_server_usage(result: &Value, now: DateTime<Utc>) -> AppResu
 }
 
 fn try_app_server_usage(program: &str, auth_dir: &Path) -> AppResult<UsageSnapshot> {
-    let mut child = Command::new(program)
+    let (resolved_program, prefix_args) = crate::runner::resolve_invocation(program);
+    let mut child = Command::new(&resolved_program)
+        .args(&prefix_args)
         .arg("app-server")
         .env("CODEX_HOME", auth_dir)
         .stdin(Stdio::piped())
@@ -594,44 +601,6 @@ pub fn read_usage(auth_dir: &Path, program: Option<&str>) -> AppResult<UsageSnap
     normalize_http_usage(&value, Utc::now())
 }
 
-#[derive(Debug, Clone)]
-pub struct TriggerPlan {
-    pub program: String,
-    pub args: Vec<String>,
-    pub env: Vec<(String, String)>,
-    pub cwd: PathBuf,
-    pub timeout_secs: u64,
-    pub model: String,
-    pub effort: String,
-    pub prompt: String,
-}
-
-pub struct TempWorkspace {
-    pub path: PathBuf,
-}
-
-impl TempWorkspace {
-    pub fn create() -> AppResult<Self> {
-        let base = std::env::temp_dir();
-        let unique = format!(
-            "token-trigger-{}-{}",
-            std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-        );
-        let path = base.join(unique);
-        fs::create_dir_all(&path).map_err(|e| {
-            AppError::runtime("io", format!("could not create {}: {e}", path.display()))
-        })?;
-        Ok(Self { path })
-    }
-}
-
-impl Drop for TempWorkspace {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
 fn help_lists_flag(help: &str, flag: &str) -> bool {
     help.lines().any(|l| l.contains(flag))
 }
@@ -654,8 +623,7 @@ pub fn prepare_trigger(
     // Keep the workspace alive until the plan is dropped; the caller moves the path and cleans up.
     fs::write(&instructions_path, ".")
         .map_err(|e| AppError::runtime("io", format!("could not write instructions file: {e}")))?;
-    let cwd = workspace.path.clone();
-    std::mem::forget(workspace);
+    let cwd = workspace.into_path();
 
     let program = profile
         .cli_path
@@ -738,14 +706,6 @@ pub fn probe_help(program: &str, auth_dir: &str) -> Option<String> {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct TriggerEvidence {
-    pub reply: Option<String>,
-    pub model: Option<String>,
-    pub tokens: TokenCounters,
-    pub evidence: String,
-}
-
 pub fn parse_trigger_output(stdout: &str) -> Option<TriggerEvidence> {
     let mut usage: Option<(u64, u64, u64)> = None;
     let mut reply: Option<String> = None;
@@ -789,38 +749,13 @@ pub fn parse_trigger_output(stdout: &str) -> Option<TriggerEvidence> {
         }
     }
     let (input, cached, output) = usage?;
-    let reply = reply.map(|r| {
-        let trimmed = r.trim().to_string();
-        if trimmed.len() > 1024 {
-            let mut end = 1024;
-            while !trimmed.is_char_boundary(end) {
-                end -= 1;
-            }
-            truncated(&trimmed[..end])
-        } else {
-            trimmed
-        }
-    });
+    let reply = reply.map(|r| truncate_reply(&r));
     Some(TriggerEvidence {
         reply,
         model: None,
         tokens: TokenCounters::new(input, cached, output),
         evidence: "turn.completed".into(),
     })
-}
-
-fn truncated(s: &str) -> String {
-    if s.len() <= 1024 {
-        s.to_string()
-    } else {
-        let mut end = 1024;
-        while !s.is_char_boundary(end) {
-            end -= 1;
-        }
-        let mut out = s[..end].to_string();
-        out.push('…');
-        out
-    }
 }
 
 pub fn execute_trigger(plan: &TriggerPlan) -> AppResult<(TriggerEvidence, u64)> {

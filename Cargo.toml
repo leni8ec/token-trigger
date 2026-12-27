@@ -6,8 +6,12 @@ description = "Start subscription usage windows with a minimal request"
 license = "MIT"
 
 [[bin]]
-name = "tt"
+name = "token-trigger"
 path = "src/main.rs"
+
+[[bin]]
+name = "tt"
+path = "src/bin/tt.rs"
 
 [lib]
 name = "token_trigger"

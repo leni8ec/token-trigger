@@ -20,6 +20,7 @@ Commands:
   profile, pl        Manage profiles: add, use, unuse, default, remove
   doctor, d          Diagnose configuration, auth and provider access
   auth               Run the provider's native login for a profile
+  purge              Remove all token-trigger program data
 
 Options:
   --config <PATH>    Use this configuration file
@@ -488,8 +489,8 @@ Rules:
   This is a wrapper, not TokenTrigger authentication: the official CLI performs the whole login and
   stores credentials in the profile's persistent auth folder. TokenTrigger never asks for, prints,
   or stores tokens.
-  Codex (M1): runs `CODEX_HOME=<auth_dir> codex login`.
-  Claude Code (M2): runs `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login`.
+  Codex: runs `CODEX_HOME=<auth_dir> codex login`.
+  Claude Code: runs `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login`.
   Usually preceded by `tt profile add work --provider codex`, which creates the managed
   accounts/work folder. Several accounts of one provider = several profiles with separate folders.
   The auth directory is passed through even if it does not exist yet for the native CLI to create.
@@ -501,6 +502,27 @@ Example:
 
 See also:
   tt profile add --help"#,
+        ),
+        ["purge"] => s(
+            "Remove all token-trigger program data.",
+            r#"Usage: tt purge [--yes]
+
+Options:
+  --yes, -y           Skip the interactive confirmation prompt
+
+Rules:
+  Removes the configuration file, the state directory (history, retry state, timers,
+  locks), the managed accounts directory (<data dir>/accounts with its auth folders)
+  and unregisters all TokenTrigger OS scheduled tasks.
+  Custom auth folders (--auth-dir or discovered folders such as ~/.codex, ~/.claude)
+  are never touched. The executable itself is not removed.
+  Without --yes an interactive [y/N] confirmation is required; declining exits 2.
+  --json requires --yes and reports what was removed.
+
+Examples:
+  tt purge
+  tt purge --yes
+  tt purge --yes --json"#,
         ),
         _ => general_help(),
     }
@@ -532,6 +554,7 @@ mod tests {
             vec!["doctor".into()],
             vec!["auth".into()],
             vec!["auth".into(), "login".into()],
+            vec!["purge".into()],
         ]
     }
 
