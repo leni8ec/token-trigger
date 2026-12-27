@@ -1,0 +1,410 @@
+# CLI contract
+
+The executable is `tt`; `tokentrigger` is the same binary under its full name and is used in help headings. This document is the contract for commands, options, output shapes and exit codes. Provider mechanics are in [PROVIDERS.md](PROVIDERS.md).
+
+## Conventions
+
+- Human-readable output leads with the result, separates logical blocks with one blank line and keeps tables aligned.
+- `--json` produces exactly one JSON document on stdout with no presentation whitespace, hints, colors or progress text. Fatal errors before an operation starts produce `{"error":{"class":"...","message":"..."}}` in JSON mode. `schedule --json` emits one JSON object per line.
+- Colors are used only on a terminal and are disabled by `--no-color`, `NO_COLOR` or when output is redirected.
+- Tokens, auth contents and authorization headers never appear in output, JSON, verbose logs or history.
+- Options may be placed before or after the subcommand. `--help` never reads configuration, touches the network or spawns processes.
+- Angle-bracket tokens in command synopses are placeholders: replace the token including the brackets (for example `<PROFILE>` becomes `work`).
+- All times shown to the user are local time in canonical `HH:MM` form with a colon and two-digit hours and minutes.
+- The full displayed program name is always `🎰 token-trigger`; `tt` is only the short command alias and never appears with the icon. Human screens that show the program identity (help, `list`, `tt s` list, `list`-style views) use this layout: one blank line before the title line, the title `🎰 token-trigger`, one blank line, then content; separate content blocks such as a timer table or command list are preceded by two blank lines.
+
+## Global options
+
+| Option            | Description                                                           |
+| ----------------- | --------------------------------------------------------------------- |
+| `--config <PATH>` | Use this configuration file instead of the platform default           |
+| `--json`          | Emit machine-readable JSON                                            |
+| `--no-color`      | Disable colored output                                                |
+| `--verbose`       | Add diagnostic detail on stderr, still redacted; never changes stdout |
+| `-h`, `--help`    | Show help for the program or subcommand                               |
+| `-v`, `--version` | Print the program identity and version (`🎰 token-trigger <version>`) |
+
+## Commands
+
+| Command                              | Aliases | Purpose                                                               | Billable                                  |
+| ------------------------------------ | ------- | --------------------------------------------------------------------- | ----------------------------------------- |
+| `tt list [PROFILE...]`               | `ls`    | List configured profiles with state and current usage windows         | No                                        |
+| `tt scan`                            |         | Find auth folders and add them as profiles                            | No                                        |
+| `tt models [PROVIDER...]`            |         | Show built-in default model and effort per provider                   | No                                        |
+| `tt trigger [PROFILE...]`            | `t`     | Guard and trigger one or more enabled profiles                        | Yes, only for eligible profiles           |
+| `tt schedule ...`                    | `s`     | Manage scheduled timers per profile                                   | Yes, at each firing for eligible profiles |
+| `tt profile list`                    | `pl`    | List configured profiles, state and default                           | No                                        |
+| `tt profile add <NAME>`              |         | Add a profile: managed auth folder by default, `--auth-dir` optional  | No                                        |
+| `tt profile use <NAME>`              |         | Enable a profile                                                      | No                                        |
+| `tt profile unuse <NAME>`            |         | Disable a profile                                                     | No                                        |
+| `tt profile default [NAME]`          |         | Set or show the default profile                                       | No                                        |
+| `tt profile remove <NAME>`           |         | Remove a profile from configuration                                   | No                                        |
+| `tt doctor [PROFILE...]`             | `d`     | Diagnose configuration, auth, CLI and usage access                    | No                                        |
+| `tt auth login <PROFILE>`            |         | Run the provider's native login CLI with the profile's auth directory | No                                        |
+
+Only `tt scan` looks for new auth folders. Every other command works with the profiles already in the configuration file.
+
+### `tt list`
+
+```text
+tt list [PROFILE...]
+```
+
+`list` (alias `ls`) lists configured profiles with their state and current usage windows when called without names, or only the named profiles. The default profile is marked with a leading `*`. Usage is read only for enabled profiles; a disabled profile is shown with state `disabled`, no usage and no network call. Enabled profiles are fetched concurrently; a failure for one profile is shown for that profile and does not hide the others. Exit 1 if any targeted enabled profile failed to produce a reading, otherwise 0. A profile whose plan has no rolling session window is shown normally, with the session column reading `none`.
+
+Human output (illustrative values):
+
+```text
+  PROFILE   PROVIDER  STATE     PLAN  SESSION                                    WEEKLY
+* work      codex     enabled   pro   active, 34% used, resets in 2h 05m        41% used, resets in 1d 2h
+  personal  codex     enabled   plus  idle (not started)                        12% used, resets in 3d 4h
+  old       codex     disabled  -     -                                         -
+  claude    claude    enabled   max   active, 18% used, resets in 4h 10m        60% used, resets in 2d 6h
+```
+
+JSON shape:
+
+```json
+{
+  "default_profile": "work",
+  "profiles": [
+    {
+      "profile": "work",
+      "default": true,
+      "enabled": true,
+      "provider": "codex",
+      "plan": "pro",
+      "fetched_at": "2026-12-27T12:00:00Z",
+      "limit_reached": false,
+      "windows": {
+        "session": {
+          "kind": "session",
+          "window_seconds": 18000,
+          "used_percent": 34.0,
+          "resets_at": "2026-12-27T14:05:00Z",
+          "anchored": true,
+          "limit_reached": false
+        },
+        "weekly": {
+          "kind": "weekly",
+          "window_seconds": 604800,
+          "used_percent": 41.0,
+          "resets_at": "2026-12-28T14:00:00Z",
+          "anchored": true,
+          "limit_reached": false
+        }
+      }
+    }
+  ]
+}
+```
+
+Window fields: `kind` (`session`, `weekly`, `monthly`, or a provider-scoped name), `window_seconds`, `used_percent`, `resets_at` (RFC 3339 UTC or `null` when idle or unknown), `anchored`, `limit_reached`. A window the provider does not report for this account is `null` or omitted under `windows`; an idle five-hour window on Codex is present with `anchored: false` and `resets_at: null`. A profile that failed carries `"error":{"class":"...","message":"..."}` and `"windows":null`. A disabled profile carries `"enabled":false`, `"fetched_at":null`, `"limit_reached":null` and `"windows":null`. Additional provider-scoped windows, when present, appear under `windows.scoped` as an array of window objects with a `label`.
+
+### `tt models`
+
+```text
+tt models [PROVIDER...]
+```
+
+Lists the built-in trigger defaults for every provider adapter present in the installed build (optional arguments filter by provider name). It reads static adapter metadata only: no configuration file, network call, provider CLI or billable request is needed. Unknown provider names exit 2. The table shows each provider's default model, default effort and the fallback ladder used when the default effort is not accepted; per-profile overrides are always `--model` / `--effort`.
+
+```
+
+🎰 token-trigger
+
+Built-in trigger defaults: the lightest model and lowest supported effort per provider.
+
+
+PROVIDER  DEFAULT MODEL  EFFORT  FALLBACK       PROFILE OVERRIDES
+codex     gpt-6-luna     none    minimal, low   --model, --effort
+```
+
+Claude Code appears in this table once its adapter ships in M2 (`haiku`, effort `low`, fallback `-`); candidate providers appear only after implementation. JSON shape: `{"providers":[{"provider":"codex","default_model":"gpt-6-luna","default_effort":"none","effort_fallback":["minimal","low"]}]}`.
+
+### `tt scan`
+
+```text
+tt scan
+```
+
+Scans known candidate locations for existing logins and adds each new auth folder as an enabled profile in the configuration file. Candidate rules, naming and bounds are specified in [ARCHITECTURE.md](ARCHITECTURE.md#configuration-state-and-paths). Existing profiles whose `auth_dir` matches a found folder are skipped and left unchanged. `scan` never deletes, disables or edits existing profiles, never reads credential contents and never makes network calls. It creates the configuration file if it does not exist.
+
+Human output (illustrative):
+
+```text
+Scanned 4 locations, added 1 profile.
+
+Added    codex-work  codex  ~/.codex-work
+Skipped  codex       codex  ~/.codex (already configured)
+```
+
+JSON output:
+
+```json
+{
+  "added": [
+    { "name": "codex-work", "provider": "codex", "auth_dir": "/home/user/.codex-work" }
+  ],
+  "skipped": [
+    { "name": "codex", "provider": "codex", "auth_dir": "/home/user/.codex", "reason": "already_configured" }
+  ]
+}
+```
+
+Name collisions with an existing profile pointing at a different folder get a numeric suffix (`codex-work-2`). `reason` is `already_configured` or `name_taken`.
+
+### `tt trigger`
+
+```text
+tt t [PROFILE...] [--all] [--dry-run|-n] [--timeout <SECONDS>]
+```
+
+`trigger` and its alias `t` are the same command; `tt t work` is the common form. Resolution when no profile names and no `--all` flag are given: the configured default profile; otherwise the only enabled profile; otherwise exit 2 with a usage message listing profiles and suggesting `tt t <profile>` or `tt t --all`. `--all` targets every enabled profile in configuration order; disabled profiles are skipped without a report entry. Naming a disabled profile exits 2 with a message pointing to `tt profile use <NAME>`. Named profiles run in the order given. Profiles run sequentially.
+
+| Option                | Description                                                               |
+| --------------------- | ------------------------------------------------------------------------- |
+| `--all`               | Target every enabled profile                                              |
+| `--dry-run`, `-n`     | Read usage, evaluate the guard and print the command without executing it |
+| `--timeout <SECONDS>` | Override the trigger timeout for this run                                 |
+
+Human output for one triggered profile (illustrative values):
+
+```text
+Triggered work (codex, pro).
+
+Reply   ok
+Model   gpt-6-luna
+Tokens  input 11850 (cached 6270, uncached 5580) · output 8 · total 11858
+Time    4.2 s
+Window  session: idle → active, resets in 4h 59m
+```
+
+Human output for several profiles ends with a summary block separated by a blank line:
+
+```text
+Triggered personal (codex).
+Skipped work (codex): session window is already active, resets in 2h 05m.
+Failed claude (claude): authentication expired; run `claude auth login` with CLAUDE_CONFIG_DIR set.
+
+Summary  1 triggered · 1 skipped · 1 failed
+```
+
+JSON output is always an envelope, whether one profile or several were targeted:
+
+```json
+{
+  "reports": [
+    {
+      "profile": "work",
+      "provider": "codex",
+      "result": "triggered",
+      "triggered_at": "2026-12-27T12:00:00Z",
+      "model": "gpt-6-luna",
+      "prompt": ".",
+      "reply": "ok",
+      "tokens": {
+        "input": 11850,
+        "cached_input": 6270,
+        "uncached_input": 5580,
+        "output": 8,
+        "total": 11858
+      },
+      "cost_usd": null,
+      "duration_ms": 4200,
+      "evidence": "turn.completed",
+      "skip_reason": null,
+      "command": ["codex", "exec", "..."],
+      "window_before": {
+        "kind": "session",
+        "window_seconds": 18000,
+        "used_percent": 0.0,
+        "resets_at": null,
+        "anchored": false,
+        "limit_reached": false
+      },
+      "window_after": {
+        "kind": "session",
+        "window_seconds": 18000,
+        "used_percent": 0.0,
+        "resets_at": "2026-12-27T16:59:40Z",
+        "anchored": true,
+        "limit_reached": false
+      },
+      "confirmed": true,
+      "error": null
+    }
+  ],
+  "summary": {
+    "triggered": 1,
+    "skipped": 0,
+    "dry_run": 0,
+    "failed": 0,
+    "unconfirmed": 0
+  }
+}
+```
+
+Report field rules:
+
+| Field                           | Type            | Meaning                                                                               |
+| ------------------------------- | --------------- | ------------------------------------------------------------------------------------- |
+| `result`                        | string          | `triggered`, `skipped`, `dry_run`, `failed` or `unconfirmed`                          |
+| `triggered_at`                  | string          | UTC time the attempt was evaluated                                                    |
+| `model`                         | string or null  | Model the trigger actually requested or that the provider reported; null when unknown |
+| `prompt`                        | string or null  | Prompt sent; null when nothing was sent                                               |
+| `reply`                         | string or null  | Model reply text, trimmed for presentation; full reply capped at 1024 bytes           |
+| `tokens`                        | object or null  | Token counters; null unless proof with usage was parsed                               |
+| `cost_usd`                      | number or null  | Estimate only; null when unavailable                                                  |
+| `duration_ms`                   | integer or null | Wall time of the trigger process                                                      |
+| `evidence`                      | string or null  | Proof kind observed, for example `turn.completed`                                     |
+| `skip_reason`                   | string or null  | Guard reason when `result` is `skipped`                                               |
+| `command`                       | array or null   | Executable and arguments; never includes environment values or secrets                |
+| `window_before`, `window_after` | object or null  | Normalized session window before the trigger and after confirmation                   |
+| `confirmed`                     | boolean or null | Whether the window was observed anchored after the trigger; null when not applicable  |
+| `error`                         | object or null  | `{"class":"...","message":"..."}`, redacted                                           |
+
+`dry_run` includes `command` and `window_before`, with `confirmed: null` and no tokens. `skipped` includes `skip_reason` and `window_before` and has no `command`, tokens or confirmation. `unconfirmed` includes tokens, proof and `confirmed: false`.
+
+### `tt schedule`
+
+```text
+tt s [PROFILE...] <TIME>...
+tt s [PROFILE...] --every <DURATION>
+tt s
+tt s remove <ID>...
+tt s clear [PROFILE...] [--all]
+tt s fire <ID>
+```
+
+`schedule` and its alias `s` manage timers stored per profile in the state directory and executed by the operating system's native scheduler. No TokenTrigger process stays in the background and no TokenTrigger autostart entry is created.
+
+**Adding timers.** Profiles come first, then the time or `--every`: `tt s work 100`, `tt s work 6.00 14:30`, `tt s work --every 5h`. Profile tokens are read until the first time token or `--every`; any later positional token that is not a valid time is a usage error (exit 2), so the order is enforced rather than guessed. With no profile names the target is the default profile (so when a default is set, `tt s 100`, `tt s 6.00 14:30` and `tt s --every 5h` work without a profile) or the sole enabled profile; `--all` adds the timer to every enabled profile. A disabled profile cannot receive new timers. Each added or updated timer is persisted and immediately registered with the OS scheduler for its next firing at `next_at`; the OS task invokes `tt s fire <ID>`. A missing target or a disabled profile exits 2.
+
+**Time syntax.**
+
+| Form     | Accepted                                                                                                                                   | Meaning                                                                                                |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| Absolute | `H:MM`, `HH:MM`, `H.MM`, `H,MM`, `H-MM`; hours 0–23, minutes exactly two digits 00–59                                                      | Daily local wall-clock time; next occurrence is today if still ahead, otherwise tomorrow               |
+| Relative | Bare digits meaning minutes (`30`, `100` = 1 h 40 min), or digits with units `d`, `h`, `m` without separators (`30m`, `5h`, `1h30m`, `1d`) | One-shot timer: fires once after that delay and is removed. Duration must be from 1 minute to 24 hours |
+
+Absolute times contain one of `:`, `.`, `,`, `-`; relative times never do. All times printed by `tt` are canonical local `HH:MM` with a colon and two-digit hours and minutes. For example `6.00` displays `06:00`; a relative timer `100` added at 12:00 shows next time `13:40`.
+
+**Repeating interval.** `tt s [PROFILE...] --every <DURATION>` adds one repeating timer per selected profile and cannot be combined with positional times. `<DURATION>` uses the relative syntax, from 1 minute to 24 hours. When the requested duration is exactly 5 hours, the effective period is 5 hours 1 minute; every other duration uses the requested period unchanged. The one-minute buffer exists only for the 5-hour window so the window has actually reset before the next guarded trigger is evaluated. A repeating timer is stored as its next firing; after each firing the next one is computed and registered again.
+
+**Listing.** `tt s` with no arguments lists every stored timer with its canonical next time:
+
+```
+
+🎰 token-trigger
+
+Timers
+
+
+ID  PROFILE   KIND   SPEC   NEXT
+1   work      once   100    13:40
+2   work      daily  06:00  06:00
+3   personal  every  5h     17:05
+```
+
+No timer is fired by listing. JSON shape: `{"timers":[{"id":1,"profile":"work","kind":"once","spec":"100","next_at":"2026-12-27T13:40:00+03:00","disabled":false}]}`. `kind` is `once`, `daily` or `every`; `spec` is the original entry; `next_at` is RFC 3339 with local offset; `disabled` reflects the profile state.
+
+**Firing.** `tt s fire <ID>` is the internal entry point invoked by the OS scheduler task for a timer that is due. It loads the timer, skips without billing if the profile is disabled, otherwise runs the normal usage read, guard and trigger pipeline for the timer's profile and appends the report to history. After processing: a `once` timer is deleted, a `daily` timer moves to its next local occurrence, an `every` timer advances by its effective period; the next OS task is registered or the timer removed. A due `once` timer whose profile is disabled is removed with a skip event; repeating timers advance with a skip event. Firing is serialized by a lock so overlapping timers cannot trigger the same profile concurrently. `--json` emits one JSON object: `{"at":"06:00","timer":{...},"reports":[...],"summary":{...}}`.
+
+**Native scheduling.** The OS task is user-scoped and named after the timer: Windows Task Scheduler task, macOS launchd LaunchAgent, or Linux systemd user timer. Tasks are one-shot at `next_at`; repeating timers are re-armed by each firing. Missed firings caused by power-off or sleep run once at the next opportunity where the OS supports catch-up; the guard still applies. If the native scheduler is unavailable, adding a timer fails with exit 1 and a clear message; `tt doctor` reports the check.
+
+**Removing.** `tt s remove <ID>...` unregisters the OS task and deletes the timer. `tt s clear [PROFILE...]` removes all timers of the named profiles; with no names it uses the default or sole enabled profile; `tt s clear --all` removes timers of every profile. Removing a profile removes its timers and OS tasks. Unknown IDs or profiles exit 2.
+
+### `tt profile`
+
+```text
+tt profile list
+tt profile add <NAME> --provider <PROVIDER>
+    [--auth-dir <PATH>] [--model <MODEL>] [--effort <LEVEL>]
+    [--prompt <TEXT>] [--cli-path <PATH>] [--extra-arg <ARG>]...
+tt profile add <NAME> --auth-dir <PATH>
+    [--provider <PROVIDER>] [--model <MODEL>] [--effort <LEVEL>]
+    [--prompt <TEXT>] [--cli-path <PATH>] [--extra-arg <ARG>]...
+tt profile use <NAME>
+tt profile unuse <NAME>
+tt profile default [NAME]
+tt profile remove <NAME>
+```
+
+- `add` has two modes and always stores an absolute `auth_dir` path in the configuration.
+  - **Managed folder (no `--auth-dir`).** `--provider` is required. TokenTrigger creates the profile folder `<platform data dir>/accounts/<name>` (see [ARCHITECTURE.md](ARCHITECTURE.md#configuration-state-and-paths)), creates the directory if needed, and stores its path. It prints the folder and the next step (`tt auth login <name>`). No credential file is written by TokenTrigger; the official CLI does that during login.
+  - **Custom folder (`--auth-dir <PATH>`).** Uses the given folder, expanding `~` to an absolute path. If the folder already contains provider auth artifacts and `--provider` is omitted, the provider is detected (`auth.json` → `codex`; `.credentials.json` or `.claude.json` → `claude`). With an explicit `--provider`, a missing folder is created for a future `tt auth login`. If the provider cannot be detected, or the adapter does not support auth directories, the command exits 2 with a clear message.
+  New profiles are enabled. Adding an existing name replaces that profile's settings after a clear message. Validation finishes before the file is written; writes are atomic.
+- `--model` and `--effort` are optional per-profile overrides. When omitted, `auto` means the provider's built-in default pair from [PROVIDERS.md](PROVIDERS.md#model-and-effort-defaults): the lightest model fixed in the release (`gpt-6-luna` for Codex, `haiku` for Claude Code) at the lowest supported reasoning level (`none` for Codex when accepted, `low` for Claude Code). Setting only `--model` uses the lowest effort supported for that model; setting only `--effort` keeps the default model. Defaults are updated with token-trigger releases; explicit profile values never change on update.
+- `list` prints columns `NAME`, `PROVIDER`, `STATE`, `MODEL` (default shown as `auto`), `EFFORT` (default `auto`) and `AUTH DIR` as the rightmost column; the default profile is marked with `*`. The `AUTH DIR` column always shows the full absolute path, never abbreviated with `~`:
+
+  ```text
+  NAME      PROVIDER  STATE     MODEL  EFFORT  AUTH DIR
+* work      codex     enabled   auto   auto    C:\Users\me\AppData\Local\token-trigger\accounts\work
+  personal  codex     enabled   auto   auto    C:\Users\me\.codex-personal
+  ```
+
+  `--json` returns `{"default_profile":"work","profiles":[{"name":"...","default":true,"enabled":true,"provider":"...","auth_dir":"...","model":null,"effort":null,"cli_path":null}]}`.
+- `use` sets `enabled = true`, `unuse` sets `enabled = false`; both are idempotent and touch only the configuration entry. Disabling the default profile clears `default_profile` with a notice, as does disabling the sole enabled profile (no implicit default remains while disabled). Stored timers are kept while disabled and not fired.
+- `default <NAME>` sets `default_profile`; the profile must exist and be enabled. `default` without a name prints the current default or `No default profile is set.`
+- `remove` deletes the configuration entry and that profile's stored timers, never files in the auth directory. Removing the default clears `default_profile`. Unknown names exit 2.
+
+### `tt doctor`
+
+Checks without billable requests: configuration, provider CLI found and version detected, required CLI flags supported by that version, auth store found and readable, token refresh possible when applicable, usage source reachable and parseable, and whether a rolling short window exists. Findings are `OK`, `WARN` or `FAIL` with a short remedy. Disabled profiles are reported as skipped unless named explicitly. If no profiles exist, doctor suggests `tt scan` or `tt profile add`. Exit 0 when no check failed, 1 otherwise, 2 for configuration errors. `--json` returns `{"profiles":[{"profile":"...","checks":[{"name":"...","status":"ok","detail":"..."}]}]}`.
+
+### `tt auth login`
+
+`tt auth login <PROFILE>` runs the provider's native login command attached to the current terminal with the profile's auth directory variable set: `CODEX_HOME=<auth_dir> codex login` for Codex, `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login` for Claude Code. It prints the command first. This is not TokenTrigger authentication: the official CLI performs the whole login and stores credentials in its own directory; TokenTrigger never asks for, prints or stores a token. Profiles whose provider has no native CLI login wrapper fail with exit 2. The command is part of M1 for Codex profiles and is enabled for Claude Code profiles from M2; TokenTrigger never implements its own login for either provider. Multiple accounts of one provider are simply several enabled profiles pointing at different auth directories: either a managed `accounts/<name>` folder created by `tt profile add <name> --provider <provider>`, or a custom folder. The credentials are created and stored by the official CLI in that persistent directory, never in a temporary folder. An unknown profile exits 2; the profile's auth directory is passed through even if it does not exist yet, in which case the official CLI creates it.
+
+### Planned commands
+
+- `tt watch [PROFILE...]` — foreground loop that triggers eligible profiles after their session window resets. Its contract will be specified after manual triggers are proven.
+- `tt reset` — list and explicitly spend provider reset credits. Out of the first releases.
+
+## Exit codes
+
+| Code | Meaning                                                                                                                                                                                                                 |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | Operation succeeded: list, models, scan, doctor, timer management or version/help healthy, profile change applied, dry run eligible, schedule runner stopped cleanly, or every targeted profile triggered and confirmed |
+| 1    | Runtime failure: any profile failed or was unconfirmed, list could not read a profile, doctor found a failed check, or an internal error occurred                                                                       |
+| 2    | Usage or configuration error: bad arguments, invalid config or time, unknown or disabled profile without an enabled target, unsupported provider                                                                        |
+| 3    | No failures, but the guard skipped at least one targeted profile                                                                                                                                                        |
+
+Higher severity wins: 1 over 3 over 0. A skip is an expected guard outcome, not an error; scripts that treat it as success should accept both 0 and 3.
+
+## Help, version and identity
+
+The full displayed program name is always `🎰 token-trigger` and carries the `🎰` icon wherever the name appears (help, version, README, titled screens). The short `tt` is only the command alias and is never combined with the icon.
+
+Running `tt` with no arguments prints the same help as `tt --help`. Help uses the standard screen layout: one blank line before the title line, then one blank line after the title, then the short description; content blocks (usage, commands, options) are preceded by two blank lines.
+
+```text
+
+🎰 token-trigger
+
+Start subscription usage windows with a minimal request, on demand or on a schedule.
+
+
+Usage: tt <COMMAND> [OPTIONS]
+
+Commands:
+  list, ls           List profiles and usage windows without spending quota
+  scan               Find existing auth folders and add them as profiles
+  models             Show built-in default model and effort per provider
+  trigger, t         Guard and trigger one or more profiles
+  schedule, s        Manage scheduled timers per profile
+  profile, pl        Manage profiles: add, use, unuse, default, remove
+  doctor, d          Diagnose configuration, auth and provider access
+  auth               Run the provider's native login for a profile
+
+Options:
+  --config <PATH>    Use this configuration file
+  --json             Emit machine-readable JSON
+  --no-color         Disable colored output
+  --verbose          Diagnostic detail on stderr (redacted)
+  -h, --help         Show help
+  -v, --version      Print version
+```
+
+`-v` and `--version` print the identity and version, for example `🎰 token-trigger 0.1.0`. `tt <command> --help` describes that command's inputs and results. Help and version work with no configuration file present and no provider installed. Diagnostic verbosity is `--verbose` only; `-v` belongs to version.
