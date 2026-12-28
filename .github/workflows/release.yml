@@ -33,7 +33,7 @@ jobs:
           fi
           host=$(rustc -vV | sed -n 's/^host: //p')
           name="token-trigger-v${version}-${host}"
-          mkdir -p "dist/${name}"
+          mkdir -p "dist/${name}" release
           case "${RUNNER_OS}" in
             Windows)
               cp target/release/token-trigger.exe "dist/${name}/"
@@ -41,6 +41,7 @@ jobs:
               cp README.md "dist/${name}/"
               cp "docs/releases/v${version}.md" "dist/${name}/RELEASE_NOTES.md"
               (cd dist && 7z a "${name}.zip" "${name}" >/dev/null)
+              cp "dist/${name}.zip" "release/${name}.zip"
               ;;
             *)
               cp target/release/token-trigger "dist/${name}/"
@@ -48,13 +49,14 @@ jobs:
               cp README.md "dist/${name}/"
               cp "docs/releases/v${version}.md" "dist/${name}/RELEASE_NOTES.md"
               tar -czf "dist/${name}.tar.gz" -C dist "${name}"
+              cp "dist/${name}.tar.gz" "release/${name}.tar.gz"
               ;;
           esac
-          ls -lh dist
+          ls -lh release
       - uses: actions/upload-artifact@v4
         with:
           name: package-${{ matrix.os }}
-          path: dist/*
+          path: release/*
           if-no-files-found: error
 
   publish:
@@ -72,7 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           cd artifacts
-          sha256sum *.tar.gz *.zip > SHA256SUMS
+          find . -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
           cat SHA256SUMS
       - name: Publish GitHub release
         env:
