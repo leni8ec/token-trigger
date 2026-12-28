@@ -1,0 +1,86 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Package archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          if [[ "${GITHUB_REF_NAME}" != "v${version}" ]]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version}" >&2
+            exit 1
+          fi
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          name="token-trigger-v${version}-${host}"
+          mkdir -p "dist/${name}"
+          case "${RUNNER_OS}" in
+            Windows)
+              cp target/release/token-trigger.exe "dist/${name}/"
+              cp target/release/tt.exe "dist/${name}/"
+              cp README.md "dist/${name}/"
+              cp "docs/releases/v${version}.md" "dist/${name}/RELEASE_NOTES.md"
+              (cd dist && 7z a "${name}.zip" "${name}" >/dev/null)
+              ;;
+            *)
+              cp target/release/token-trigger "dist/${name}/"
+              cp target/release/tt "dist/${name}/"
+              cp README.md "dist/${name}/"
+              cp "docs/releases/v${version}.md" "dist/${name}/RELEASE_NOTES.md"
+              tar -czf "dist/${name}.tar.gz" -C dist "${name}"
+              ;;
+          esac
+          ls -lh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum *.tar.gz *.zip > SHA256SUMS
+          cat SHA256SUMS
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          gh release create "${GITHUB_REF_NAME}" artifacts/* \
+            --title "token-trigger ${GITHUB_REF_NAME}" \
+            --notes-file "docs/releases/v${version}.md" \
+            --verify-tag
