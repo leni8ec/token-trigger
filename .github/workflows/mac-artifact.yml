@@ -5,22 +5,22 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - run: rustup target add aarch64-apple-darwin
       - run: cargo test --locked
-      - run: cargo build --release --locked
+      - run: cargo build --release --locked --target aarch64-apple-darwin
       - name: Package archive
         shell: bash
         run: |
           set -euo pipefail
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-          host=$(rustc -vV | sed -n 's/^host: //p')
-          name="token-trigger-v${version}-${host}"
+          name="token-trigger-v${version}-aarch64-apple-darwin"
           mkdir -p "dist/${name}" out
-          cp target/release/token-trigger "dist/${name}/"
-          cp target/release/tt "dist/${name}/"
+          cp target/aarch64-apple-darwin/release/token-trigger "dist/${name}/"
+          cp target/aarch64-apple-darwin/release/tt "dist/${name}/"
           cp README.md "dist/${name}/"
           cp LICENSE "dist/${name}/"
           cp "docs/releases/v${version}.md" "dist/${name}/RELEASE_NOTES.md"
