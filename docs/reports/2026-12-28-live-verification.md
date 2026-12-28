@@ -65,9 +65,9 @@ Claude Code support (usage read, auth wrapper, headless trigger, token accountin
 
 | Target            | Result                                                                                                                                                                                                                                                                                                                                                                  |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Windows           | `cargo test`: 37 passed (M3, after adding the OpenCode adapter and bundled SQLite). `cargo build --release` produced `token-trigger.exe` 11,390,021 bytes (11.39 MB / 10.86 MiB) and `tt.exe` 1,246,748 bytes (1.25 MB / 1.19 MiB); before M3 (no bundled SQLite) `token-trigger.exe` was 8,817,230 bytes (8.82 MB / 8.41 MiB). A real 1-minute timer fired via Task Scheduler by itself and removed itself. |
-| WSL Ubuntu        | M3 re-run: `cargo test` after adding `rusqlite` (bundled): 37 passed. Earlier M1/M2 checks: `cargo build`; `tt models` shows codex and claude; `profile add`; `schedule add` registered a systemd user timer, `remove` unregistered it; a real 1-minute timer fired by itself through the systemd user timer, invoked `s fire <id>`, wrote a report to `history.jsonl` and removed the timer; `purge --yes` cleaned config/state/accounts. |
-| macOS arm64 (ssh) | M3 re-run on 2026-12-28: `cargo +stable test --locked` in a fresh clone of the GitHub repo: 37 passed (including bundled SQLite), host `aarch64-apple-darwin`, macOS 27.2.1. Earlier M1/M2 checks: `cargo build`; `models`; `profile add`; `scan` found the user's `.claude` folder; `schedule add` registered a launchd LaunchAgent; a real 1-minute timer fired through launchd and wrote a report to `history.jsonl`; `purge --yes` cleaned up. |
+| Windows           | `cargo test`: **46 passed** after the v0.1.1 review fixes (`cargo test --locked` also passed in GitHub Actions on Windows). Local release build v0.1.1: `token-trigger.exe` 11,488,866 bytes, `tt.exe` 1,246,748 bytes; v0.1.0 was 11,390,021 bytes; pre-M3 (no bundled SQLite) 8,817,230 bytes. A real 1-minute timer fired via Task Scheduler by itself and removed itself. |
+| WSL Ubuntu        | `cargo test`: **46 passed** after the v0.1.1 review fixes; local release v0.1.1: `token-trigger` 7,900,840 bytes, `tt` 482,288 bytes. Earlier M1/M2 checks: `cargo build`; `tt models`; `profile add`; `schedule add` registered a systemd user timer, `remove` unregistered it; a real 1-minute timer fired by itself through the systemd user timer and removed the timer; `purge --yes` cleaned config/state/accounts. |
+| macOS arm64       | M3 SSH re-run on 2026-12-28: `cargo +stable test --locked` in a fresh clone: 37 passed at that point (including bundled SQLite), host `aarch64-apple-darwin`, macOS 27.2.1. v0.1.1 review-fix suite: `cargo test --locked` passed on the GitHub `macos-15` arm64 runner (the v0.1.1 release artifact was built there). Earlier M1/M2 checks: `cargo build`; `models`; `profile add`; `scan` found `.claude`; `schedule add` registered a launchd LaunchAgent; a real 1-minute timer fired through launchd; `purge --yes` cleaned up. |
 
 ## Stage 3 release and CI verification
 
@@ -81,6 +81,18 @@ Claude Code support (usage read, auth wrapper, headless trigger, token accountin
 - Downloaded all four assets and verified them with `sha256sum -c SHA256SUMS` in WSL: all three archives `OK`. Each archive contains `token-trigger` (or `.exe`), `tt` shim, `README.md` and `RELEASE_NOTES.md`.
 - Release notes: [docs/releases/v0.1.0.md](../releases/v0.1.0.md); install/checksum steps are in the README; v1 migration policy is in ARCHITECTURE (no migration needed for the first release).
 - `macos-latest` GitHub runner queue twice timed out after 15 minutes without assigning a runner; `macos-15` (arm64) completed the macOS build and tests.
+
+### Post-release review fixes: v0.1.1
+
+The pre-release implementation review findings were fixed and released as [v0.1.1](../releases/v0.1.1.md): per-auth-directory refresh locks with re-read and atomic fsync write-back, per-profile trigger locks, bounded history, schedule firing/removal fixes, config validation and tilde expansion, OpenCode profile isolation (no ambient env key, data folder named `opencode`), strict proof token counters and flag probing, private Unix permissions and stronger redaction, JSON rejection for interactive `auth login`, Ctrl-C/process-group cleanup, safer purge and the MIT LICENSE.
+
+- Release <https://github.com/leni8ec/token-trigger/releases/tag/v0.1.1> published 2026-12-28 with (all verified with `sha256sum -c SHA256SUMS`):
+  - `token-trigger-v0.1.1-x86_64-pc-windows-msvc.zip` - 2,852,405 bytes; SHA-256 `6c9cc035662fc71c0a40c1fdc300bae4afdbf5794c74746d5211bda63253d855`
+  - `token-trigger-v0.1.1-x86_64-unknown-linux-gnu.tar.gz` - 3,555,065 bytes; SHA-256 `299beb99b0d35e4dcfdb2c2ecab4bca8958bf9d1307ba42cf4412722735c8bc3`
+  - `token-trigger-v0.1.1-aarch64-apple-darwin.tar.gz` - 3,154,405 bytes; SHA-256 `adab229da9a50f4c9f80d7dabaced88d6669ab60523ad7cbddc7d57ddf5f78f9`
+  - `SHA256SUMS` - 348 bytes.
+- v0.1.1 release workflow run `52345583924` passed tests/builds on Ubuntu and Windows; the `macos-15` runner queue timed out twice, so the macOS arm64 artifact was built by a separate `macos-15` workflow dispatch run (tests passed there) and all v0.1.1 assets were published to the release manually.
+- Temporary probe/manual macOS workflow files were removed from main after publishing; the tag-driven release workflow remains for future versions.
 
 ## Still unverified
 
