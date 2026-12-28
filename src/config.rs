@@ -1,5 +1,7 @@
 use crate::error::{AppError, AppResult};
-use crate::paths::{ensure_dir, Paths};
+use crate::paths::{
+    absolute_string, ensure_dir, expand_path, normalize_path, write_atomic_file, Paths,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -86,6 +88,17 @@ impl Config {
         if cfg.version.is_none() {
             cfg.version = Some(1);
         }
+        for profile in cfg.profiles.values_mut() {
+            let raw = profile.auth_dir.trim();
+            if !raw.is_empty() {
+                let expanded = if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
+                    expand_path(raw)
+                } else {
+                    normalize_path(Path::new(raw))
+                };
+                profile.auth_dir = absolute_string(&expanded);
+            }
+        }
         cfg.validate()?;
         Ok(cfg)
     }
@@ -110,8 +123,38 @@ impl Config {
                     "profile '{name}' has an empty auth_dir"
                 )));
             }
+            if crate::providers::find_meta(&profile.provider).is_none() {
+                return Err(AppError::config(format!(
+                    "profile '{name}' uses unsupported provider '{}' (supported: {})",
+                    profile.provider,
+                    crate::providers::supported_ids().join(", ")
+                )));
+            }
+            if !Path::new(&profile.auth_dir).is_absolute() {
+                return Err(AppError::config(format!(
+                    "profile '{name}' auth_dir must be an absolute path: {}",
+                    profile.auth_dir
+                )));
+            }
+            if profile.provider == "opencode"
+                && Path::new(&profile.auth_dir)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    != Some("opencode")
+            {
+                return Err(AppError::config(format!(
+                    "profile '{name}' auth_dir for opencode must be an OpenCode data folder named 'opencode': {}",
+                    profile.auth_dir
+                )));
+            }
         }
         for (provider, ov) in &self.providers {
+            if crate::providers::find_meta(provider).is_none() {
+                return Err(AppError::config(format!(
+                    "provider override '{provider}' is not supported by this build (supported: {})",
+                    crate::providers::supported_ids().join(", ")
+                )));
+            }
             if ov.model.trim().is_empty() || ov.effort.trim().is_empty() {
                 return Err(AppError::config(format!(
                     "provider override for '{provider}' requires both model and effort"
@@ -133,20 +176,7 @@ impl Config {
             ensure_dir(parent)?;
         }
         let text = toml::to_string_pretty(self)?;
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let tmp = parent.join(format!(
-            ".{}.tmp",
-            path.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("config")
-        ));
-        fs::write(&tmp, text).map_err(|e| {
-            AppError::runtime(
-                "io",
-                format!("could not write configuration {}: {e}", tmp.display()),
-            )
-        })?;
-        replace_file(&tmp, path).map_err(|e| {
+        write_atomic_file(path, text.as_bytes(), false).map_err(|e| {
             AppError::runtime(
                 "io",
                 format!("could not save configuration {}: {e}", path.display()),
@@ -248,7 +278,8 @@ pub fn validate_profile_name(name: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// Write a temporary file next to `target` and replace it atomically.
+/// Write a temporary file next to `target` and replace it atomically (legacy helper).
+#[allow(dead_code)]
 pub fn replace_file(tmp: &Path, target: &Path) -> std::io::Result<()> {
     match fs::rename(tmp, target) {
         Ok(()) => Ok(()),
@@ -264,4 +295,53 @@ pub fn replace_file(tmp: &Path, target: &Path) -> std::io::Result<()> {
 /// Load configuration using resolved paths.
 pub fn load_config(paths: &Paths) -> AppResult<Config> {
     Config::load(&paths.config_file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile(provider: &str, auth_dir: &str) -> Profile {
+        Profile {
+            provider: provider.into(),
+            auth_dir: auth_dir.into(),
+            enabled: true,
+            model: None,
+            effort: None,
+            prompt: None,
+            cli_path: None,
+            extra_args: None,
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_provider_and_relative_auth_dir() {
+        let abs = std::env::temp_dir().to_string_lossy().to_string();
+        let mut cfg = Config::default();
+        cfg.profiles.insert("bad".into(), profile("nope", &abs));
+        assert!(cfg.validate().is_err());
+        let mut cfg = Config::default();
+        cfg.profiles
+            .insert("bad".into(), profile("codex", "relative/path"));
+        assert!(cfg.validate().is_err());
+        let mut cfg = Config::default();
+        cfg.profiles.insert("ok".into(), profile("codex", &abs));
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn load_expands_tilde_in_auth_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.toml");
+        fs::write(
+            &path,
+            "[profiles.work]\nprovider = \"codex\"\nauth_dir = \"~/.codex\"\n",
+        )
+        .unwrap();
+        let cfg = Config::load(&path).unwrap();
+        let auth = &cfg.profiles["work"].auth_dir;
+        assert!(Path::new(auth).is_absolute());
+        assert!(auth.ends_with(".codex"));
+        assert!(!auth.starts_with('~'));
+    }
 }

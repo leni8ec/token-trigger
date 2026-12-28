@@ -128,14 +128,7 @@ fn persist_auth(
     }
     let path = credentials_path(&auth.auth_dir);
     let text = serde_json::to_string_pretty(&auth.raw)?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, text).map_err(|e| {
-        AppError::runtime(
-            "auth_error",
-            format!("could not write {}: {e}", tmp.display()),
-        )
-    })?;
-    fs::rename(&tmp, &path).map_err(|e| {
+    crate::paths::write_atomic_file(&path, text.as_bytes(), true).map_err(|e| {
         AppError::runtime(
             "auth_error",
             format!("could not update {}: {e}", path.display()),
@@ -145,7 +138,19 @@ fn persist_auth(
 }
 
 fn refresh_auth(auth: &mut ClaudeAuth) -> AppResult<()> {
-    let Some(refresh) = auth.refresh_token.clone() else {
+    let lock_name = crate::paths::auth_lock_name("claude", &auth.auth_dir);
+    let _lock = crate::paths::acquire_lock(&lock_name)?;
+    // Another process may have refreshed while we waited for the lock.
+    let mut working = load_auth(&auth.auth_dir)?;
+    if working.access_token != auth.access_token {
+        *auth = working;
+        return Ok(());
+    }
+    let Some(refresh) = working
+        .refresh_token
+        .clone()
+        .or_else(|| auth.refresh_token.clone())
+    else {
         return Err(AppError::runtime(
             "auth_expired",
             "Claude access token expired and no refreshToken is available; run `tt auth login <profile>`",
@@ -197,7 +202,9 @@ fn refresh_auth(auth: &mut ClaudeAuth) -> AppResult<()> {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
     let expires_in = value.get("expires_in").and_then(|v| v.as_i64());
-    persist_auth(auth, access, refresh, expires_in)
+    persist_auth(&mut working, access, refresh, expires_in)?;
+    *auth = working;
+    Ok(())
 }
 
 fn http_get_usage(auth: &mut ClaudeAuth) -> AppResult<Value> {
@@ -440,7 +447,12 @@ pub fn parse_trigger_output(stdout: &str) -> AppResult<TriggerEvidence> {
     let input_tokens = usage
         .get("input_tokens")
         .and_then(|x| x.as_u64())
-        .unwrap_or(0);
+        .ok_or_else(|| {
+            AppError::runtime(
+                "trigger_unproven",
+                "claude result event usage has no input_tokens",
+            )
+        })?;
     let cache_read = usage
         .get("cache_read_input_tokens")
         .and_then(|x| x.as_u64())
@@ -452,7 +464,12 @@ pub fn parse_trigger_output(stdout: &str) -> AppResult<TriggerEvidence> {
     let output = usage
         .get("output_tokens")
         .and_then(|x| x.as_u64())
-        .unwrap_or(0);
+        .ok_or_else(|| {
+            AppError::runtime(
+                "trigger_unproven",
+                "claude result event usage has no output_tokens",
+            )
+        })?;
     let uncached = input_tokens.saturating_add(cache_write);
     let input_total = uncached.saturating_add(cache_read);
     let tokens = TokenCounters {

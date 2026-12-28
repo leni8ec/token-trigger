@@ -120,14 +120,7 @@ fn persist_refreshed(
     }
     let path = auth_path(&auth.auth_dir);
     let text = serde_json::to_string_pretty(&auth.raw)?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, text).map_err(|e| {
-        AppError::runtime(
-            "auth_error",
-            format!("could not write {}: {e}", tmp.display()),
-        )
-    })?;
-    fs::rename(&tmp, &path).map_err(|e| {
+    crate::paths::write_atomic_file(&path, text.as_bytes(), true).map_err(|e| {
         AppError::runtime(
             "auth_error",
             format!("could not update {}: {e}", path.display()),
@@ -137,7 +130,19 @@ fn persist_refreshed(
 }
 
 fn refresh_auth(auth: &mut CodexAuth) -> AppResult<()> {
-    let Some(refresh) = auth.refresh_token.clone() else {
+    let lock_name = crate::paths::auth_lock_name("codex", &auth.auth_dir);
+    let _lock = crate::paths::acquire_lock(&lock_name)?;
+    // Another process may have refreshed while we waited for the lock.
+    let mut working = load_auth(&auth.auth_dir)?;
+    if working.access_token != auth.access_token {
+        *auth = working;
+        return Ok(());
+    }
+    let Some(refresh) = working
+        .refresh_token
+        .clone()
+        .or_else(|| auth.refresh_token.clone())
+    else {
         return Err(AppError::runtime(
             "auth_expired",
             "access token expired and no refresh_token is available; run `tt auth login <profile>`",
@@ -194,7 +199,9 @@ fn refresh_auth(auth: &mut CodexAuth) -> AppResult<()> {
         .get("id_token")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
-    persist_refreshed(auth, access, refresh, id_token)
+    persist_refreshed(&mut working, access, refresh, id_token)?;
+    *auth = working;
+    Ok(())
 }
 
 fn http_get_usage(auth: &mut CodexAuth) -> AppResult<Value> {
@@ -607,7 +614,16 @@ pub fn read_usage(auth_dir: &Path, program: Option<&str>) -> AppResult<UsageSnap
 }
 
 fn help_lists_flag(help: &str, flag: &str) -> bool {
-    help.lines().any(|l| l.contains(flag))
+    let prefix = format!("{flag}=");
+    help.split(|c: char| c.is_whitespace() || matches!(c, ',' | '[' | ']' | '(' | ')' | ':' | '.'))
+        .any(|token| token == flag || token.starts_with(&prefix))
+}
+
+pub fn missing_required_flags(help: &str) -> Vec<&'static str> {
+    ["--json", "--skip-git-repo-check", "-C", "-m"]
+        .into_iter()
+        .filter(|flag| !help_lists_flag(help, flag))
+        .collect()
 }
 
 pub fn prepare_trigger(
@@ -637,13 +653,13 @@ pub fn prepare_trigger(
         .unwrap_or_else(|| "codex".to_string());
 
     let mut args: Vec<String> = vec!["exec".into()];
-    let has_help = help_text.is_some();
-    let supported = |flag: &str| -> bool {
-        match help_text {
-            Some(h) => help_lists_flag(h, flag),
-            None => true,
-        }
-    };
+    let help = help_text.ok_or_else(|| {
+        AppError::runtime(
+            "cli_unavailable",
+            "could not read `codex exec --help`, so supported flags could not be verified",
+        )
+    })?;
+    let supported = |flag: &str| -> bool { help_lists_flag(help, flag) };
     for flag in [
         "--ephemeral",
         "--json",
@@ -684,7 +700,7 @@ pub fn prepare_trigger(
     }
     args.push(prompt.clone());
 
-    let _ = (profile_name, meta, has_help);
+    let _ = (profile_name, meta);
     let timeout_secs = config.defaults.trigger_timeout_secs();
     Ok(TriggerPlan {
         program,
@@ -725,15 +741,11 @@ pub fn parse_trigger_output(stdout: &str) -> Option<TriggerEvidence> {
         let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
         match ty {
             "turn.completed" => {
-                if let Some(u) = v.get("usage") {
-                    let input = u.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
-                    let cached = u
-                        .get("cached_input_tokens")
-                        .and_then(|x| x.as_u64())
-                        .unwrap_or(0);
-                    let output = u.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
-                    usage = Some((input, cached, output));
-                }
+                let u = v.get("usage").and_then(|u| u.as_object())?;
+                let input = u.get("input_tokens").and_then(|x| x.as_u64())?;
+                let cached = u.get("cached_input_tokens").and_then(|x| x.as_u64())?;
+                let output = u.get("output_tokens").and_then(|x| x.as_u64())?;
+                usage = Some((input, cached, output));
             }
             "item.completed" => {
                 if let Some(item) = v.get("item") {
@@ -912,6 +924,13 @@ mod tests {
     #[test]
     fn missing_turn_completed_is_not_success() {
         let out = r#"{"type":"thread.started","thread_id":"t"}"#;
+        assert!(parse_trigger_output(out).is_none());
+    }
+
+    #[test]
+    fn turn_completed_without_usage_counters_is_not_success() {
+        let out = r#"{"type":"turn.completed"}
+{"type":"turn.completed","usage":{"input_tokens":10}}"#;
         assert!(parse_trigger_output(out).is_none());
     }
 

@@ -1,7 +1,31 @@
 use crate::error::{AppError, AppResult};
 use crate::report::TokenCounters;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+static TEMP_WORKSPACES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn register_temp(path: &Path) {
+    if let Ok(mut paths) = TEMP_WORKSPACES.lock() {
+        paths.push(path.to_path_buf());
+    }
+}
+
+fn unregister_temp(path: &Path) {
+    if let Ok(mut paths) = TEMP_WORKSPACES.lock() {
+        paths.retain(|p| p != path);
+    }
+}
+
+/// Remove all still-registered temporary workspaces (used by the interrupt handler).
+pub fn cleanup_temp_workspaces() {
+    if let Ok(paths) = TEMP_WORKSPACES.lock() {
+        for path in paths.iter() {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct TriggerPlan {
@@ -39,6 +63,7 @@ impl TempWorkspace {
         fs::create_dir_all(&path).map_err(|e| {
             AppError::runtime("io", format!("could not create {}: {e}", path.display()))
         })?;
+        register_temp(&path);
         Ok(Self { path })
     }
 
@@ -52,8 +77,15 @@ impl TempWorkspace {
 
 impl Drop for TempWorkspace {
     fn drop(&mut self) {
+        unregister_temp(&self.path);
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+/// Remove a temporary workspace and stop tracking it.
+pub fn remove_temp_workspace(path: &Path) {
+    unregister_temp(path);
+    let _ = fs::remove_dir_all(path);
 }
 
 pub fn truncate_reply(text: &str) -> String {

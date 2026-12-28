@@ -401,8 +401,8 @@ Managed folder (no --auth-dir):
   directory if needed), stores its absolute path in the profile and prints the folder and the next
   step `tt auth login <name>`. No credential files are written by TokenTrigger.
   OpenCode Go uses its own global data directory instead of a managed folder: `tt profile add NAME
-  --provider opencode` discovers the existing OpenCode data folder (opencode.db or auth.json) and
-  requires `opencode auth login` first if none is found.
+  --provider opencode` discovers the existing OpenCode data folder named `opencode` (opencode.db
+  or auth.json) and requires `opencode auth login` first if none is found.
 
 Custom folder (--auth-dir <PATH>):
   ~ is expanded to an absolute path. With an existing folder and no --provider, the provider is
@@ -505,6 +505,7 @@ Rules:
   Claude Code: runs `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login`.
   OpenCode Go: runs `opencode auth login`; credentials land in the OpenCode data directory
   (opencode.db or auth.json) referenced by the profile.
+  Because login is interactive, `--json` is rejected with a usage error (run without --json).
   Usually preceded by `tt profile add work --provider codex`, which creates the managed
   accounts/work folder. Several accounts of one provider = several profiles with separate folders.
   The auth directory is passed through even if it does not exist yet for the native CLI to create.

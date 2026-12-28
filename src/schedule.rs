@@ -1,5 +1,5 @@
-use crate::config::replace_file;
 use crate::error::{AppError, AppResult};
+use crate::paths::write_atomic_file;
 use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -86,13 +86,8 @@ impl ScheduleStore {
     }
 
     pub fn save(&self, path: &Path) -> AppResult<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let text = serde_json::to_string_pretty(self)?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, text)?;
-        replace_file(&tmp, path).map_err(|e| {
+        write_atomic_file(path, text.as_bytes(), false).map_err(|e| {
             AppError::runtime("io", format!("could not save {}: {e}", path.display()))
         })?;
         Ok(())

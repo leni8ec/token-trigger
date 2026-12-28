@@ -225,7 +225,11 @@ pub fn scan_into(config: &mut Config, paths: &crate::paths::Paths) -> AppResult<
         cfg!(target_os = "macos"),
         &crate::providers::opencode::candidate_data_dirs(),
     );
+    let _ = paths;
+    Ok(merge_candidates(config, candidates))
+}
 
+fn merge_candidates(config: &mut Config, candidates: Vec<Candidate>) -> ScanOutcome {
     let mut used: BTreeSet<String> = config.profiles.keys().cloned().collect();
     let mut existing_by_dir: Vec<(String, String, String)> = config
         .profiles
@@ -238,7 +242,6 @@ pub fn scan_into(config: &mut Config, paths: &crate::paths::Paths) -> AppResult<
             )
         })
         .collect();
-    let _ = paths;
     let mut outcome = ScanOutcome::default();
 
     for cand in candidates {
@@ -275,7 +278,7 @@ pub fn scan_into(config: &mut Config, paths: &crate::paths::Paths) -> AppResult<
             auth_dir,
         });
     }
-    Ok(outcome)
+    outcome
 }
 
 #[cfg(test)]
@@ -330,30 +333,24 @@ mod tests {
         let home = tmp.path();
         fs::create_dir_all(home.join(".codex")).unwrap();
         fs::write(home.join(".codex").join("auth.json"), "{}").unwrap();
-        let paths = crate::paths::Paths {
-            config_file: home.join("config.toml"),
-            state_dir: home.join("state"),
-            data_dir: home.join("data"),
-        };
-        // discover_candidates is directly tested; scan_into reads real home, so emulate via config:
+        fs::create_dir_all(home.join(".claude")).unwrap();
+        fs::write(home.join(".claude").join(".credentials.json"), "{}").unwrap();
+        let opencode_dir = home.join("custom").join("opencode");
+        fs::create_dir_all(&opencode_dir).unwrap();
+        fs::write(opencode_dir.join("opencode.db"), "").unwrap();
         let mut cfg = Config::default();
-        let cands = discover_candidates(home, None, None, false, &[]);
-        assert_eq!(cands.len(), 1);
-        // Exercise merge logic by inserting a profile manually matching candidate.
-        let key_path = cands[0].auth_dir.clone();
-        cfg.profiles.insert(
-            "mine".into(),
-            Profile {
-                provider: "codex".into(),
-                auth_dir: absolute_string(&key_path),
-                enabled: true,
-                model: None,
-                effort: None,
-                prompt: None,
-                cli_path: None,
-                extra_args: None,
-            },
-        );
-        let _ = paths;
+        let cands = discover_candidates(home, None, None, false, &[opencode_dir]);
+        assert_eq!(cands.len(), 3);
+        let first = merge_candidates(&mut cfg, cands.clone());
+        assert_eq!(first.added.len(), 3);
+        assert!(first.skipped.is_empty());
+        assert!(cfg.profiles.contains_key("opencode"));
+        let second = merge_candidates(&mut cfg, cands);
+        assert!(second.added.is_empty());
+        assert_eq!(second.skipped.len(), 3);
+        assert!(second
+            .skipped
+            .iter()
+            .all(|s| s.reason == "already_configured"));
     }
 }

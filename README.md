@@ -2,7 +2,7 @@
 
 > Start subscription usage windows for AI coding agents on your schedule — with the smallest possible request and an exact token bill.
 
-> **Status:** M1/M2/M3 implemented (Rust): Codex, Claude Code and OpenCode Go. The CLI builds on Windows, WSL Ubuntu and macOS; 37 offline tests pass on Windows, WSL Ubuntu and macOS. **v0.1.0 is released** with Windows/Linux/macOS archives, checksums and release notes: <https://github.com/leni8ec/token-trigger/releases/tag/v0.1.0>. On a real Codex profile the live trigger spent 11,423 input tokens (6,272 cached, 5,151 uncached) + 11 output and anchored the 5-hour window; scheduled timers fired end-to-end on Windows, WSL and macOS; OpenCode Go usage reads (rolling/weekly/monthly) and the headless `opencode run` trigger were verified live on Windows; see the [live verification report](docs/reports/2026-12-28-live-verification.md). Remaining: one fresh confirmed Codex trigger re-run, an idle-window OpenCode Go confirmation, and Stage 4 candidate-provider research. The [foundation plan](docs/initiatives/0001-foundation/PLAN.md) tracks delivery.
+> **Status:** M1/M2/M3 implemented (Rust): Codex, Claude Code and OpenCode Go. The CLI builds on Windows, WSL Ubuntu and macOS; 46 offline tests pass on Windows, WSL Ubuntu and macOS. **v0.1.1 is released** with Windows/Linux/macOS archives, checksums and release notes: <https://github.com/leni8ec/token-trigger/releases/tag/v0.1.1>. On a real Codex profile the live trigger spent 11,423 input tokens (6,272 cached, 5,151 uncached) + 11 output and anchored the 5-hour window; scheduled timers fired end-to-end on Windows, WSL and macOS; OpenCode Go usage reads (rolling/weekly/monthly) and the headless `opencode run` trigger were verified live on Windows; see the [live verification report](docs/reports/2026-12-28-live-verification.md). Remaining: one fresh confirmed Codex trigger re-run, an idle-window OpenCode Go confirmation, and Stage 4 candidate-provider research. The [foundation plan](docs/initiatives/0001-foundation/PLAN.md) tracks delivery.
 
 ## Why
 
@@ -92,7 +92,7 @@ Provider details and evidence: [docs/specs/PROVIDERS.md](docs/specs/PROVIDERS.md
 
 Release archives are published on GitHub Releases: <https://github.com/leni8ec/token-trigger/releases/latest>.
 
-Each release contains archives for Windows, Linux and macOS, a `SHA256SUMS` file and release notes. The archive name includes the version and target triple (for example `token-trigger-v0.1.0-x86_64-pc-windows-msvc.zip`, `token-trigger-v0.1.0-x86_64-unknown-linux-gnu.tar.gz`, `token-trigger-v0.1.0-aarch64-apple-darwin.tar.gz`), and contains both `token-trigger` and the `tt` shim.
+Each release contains archives for Windows, Linux and macOS, a `SHA256SUMS` file and release notes. The archive name includes the version and target triple (for example `token-trigger-v0.1.1-x86_64-pc-windows-msvc.zip`, `token-trigger-v0.1.1-x86_64-unknown-linux-gnu.tar.gz`, `token-trigger-v0.1.1-aarch64-apple-darwin.tar.gz`), and contains both `token-trigger` and the `tt` shim.
 
 1. Download the archive matching your platform and `SHA256SUMS`.
 2. Verify the checksum:
@@ -102,7 +102,7 @@ Each release contains archives for Windows, Linux and macOS, a `SHA256SUMS` file
 3. Extract the archive. On macOS/Linux mark the binaries executable (`chmod +x token-trigger tt`).
 4. Put the extracted directory on `PATH` (both `token-trigger` and `tt` stay in the same directory). Verify with `tt --version`.
 
-Migrating from an earlier TokenTrigger release is not required for v0.1.0: this is the first release and there is no older configuration or state format to import. See [ARCHITECTURE.md](docs/specs/ARCHITECTURE.md#configuration-state-and-paths) for the configuration/state compatibility policy.
+Migrating from an earlier TokenTrigger release is not required for v0.1.x: v0.1.0 was the first release and the v0.1.1 patch keeps the same configuration/state format. See [ARCHITECTURE.md](docs/specs/ARCHITECTURE.md#configuration-state-and-paths) for the compatibility policy.
 
 ## Build from source
 
@@ -136,4 +136,4 @@ The usage endpoints and token-minimal triggers rely on provider CLIs and interna
 
 ## License
 
-No license has been selected yet.
+MIT; see [LICENSE](LICENSE).

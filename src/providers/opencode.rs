@@ -146,15 +146,11 @@ fn auth_file_credentials(auth_dir: &Path, now_ms: i64) -> Vec<String> {
     out
 }
 
-/// Credential candidates in priority order: env key, database, legacy auth.json.
+/// Credential candidates in priority order: database, then legacy auth.json.
+/// Only the profile's own data directory is used; ambient provider env keys are not read.
 pub fn credential_candidates(auth_dir: &Path) -> Vec<String> {
     let now_ms = Utc::now().timestamp_millis();
     let mut out: Vec<String> = Vec::new();
-    if let Ok(key) = std::env::var("OPENCODE_GO_API_KEY") {
-        if !key.is_empty() {
-            out.push(key);
-        }
-    }
     out.extend(db_credentials(auth_dir, now_ms));
     out.extend(auth_file_credentials(auth_dir, now_ms));
     let mut seen = BTreeSet::new();
@@ -165,7 +161,7 @@ pub fn credential_candidates(auth_dir: &Path) -> Vec<String> {
 pub fn check_auth(auth_dir: &Path) -> Result<(), String> {
     if credential_candidates(auth_dir).is_empty() {
         return Err(format!(
-            "OpenCode Go credential not found in {} (opencode.db/auth.json) and OPENCODE_GO_API_KEY is not set; run `opencode auth login`",
+            "OpenCode Go credential not found in {} (opencode.db/auth.json); run `opencode auth login`",
             auth_dir.display()
         ));
     }
@@ -237,7 +233,7 @@ pub fn read_usage(auth_dir: &Path) -> AppResult<UsageSnapshot> {
         return Err(AppError::runtime(
             "auth_missing",
             format!(
-                "OpenCode Go credential not found in {} (opencode.db/auth.json) and OPENCODE_GO_API_KEY is not set; run `opencode auth login`",
+                "OpenCode Go credential not found in {} (opencode.db/auth.json); run `opencode auth login`",
                 auth_dir.display()
             ),
         ));
@@ -321,6 +317,13 @@ pub fn prepare_trigger(
     config: &crate::config::Config,
 ) -> AppResult<TriggerPlan> {
     let resolved = resolve_model(profile, config)?;
+    let auth_path = PathBuf::from(&profile.auth_dir);
+    if auth_path.file_name().and_then(|n| n.to_str()) != Some("opencode") {
+        return Err(AppError::usage(format!(
+            "OpenCode Go profile auth_dir must be an OpenCode data folder named 'opencode' (got {}); pass --auth-dir pointing at the OpenCode data directory",
+            profile.auth_dir
+        )));
+    }
     let prompt = profile
         .prompt
         .clone()
@@ -359,19 +362,15 @@ pub fn prepare_trigger(
         "XDG_STATE_HOME",
         "XDG_RUNTIME_DIR",
         "OPENCODE_CONFIG_CONTENT",
-        "OPENCODE_GO_API_KEY",
     ] {
         if let Ok(v) = std::env::var(key) {
             env.push((key.to_string(), v));
         }
     }
-    // Point the CLI at the profile's data directory when it has the standard `.../opencode` shape.
-    let auth_path = PathBuf::from(&profile.auth_dir);
-    if auth_path.file_name().and_then(|n| n.to_str()) == Some("opencode") {
-        if let Some(parent) = auth_path.parent() {
-            env.retain(|(k, _)| k != "XDG_DATA_HOME");
-            env.push(("XDG_DATA_HOME".into(), parent.to_string_lossy().to_string()));
-        }
+    // Point the CLI at the profile's data directory (`.../opencode`).
+    if let Some(parent) = auth_path.parent() {
+        env.retain(|(k, _)| k != "XDG_DATA_HOME");
+        env.push(("XDG_DATA_HOME".into(), parent.to_string_lossy().to_string()));
     }
 
     Ok(TriggerPlan {
@@ -425,15 +424,30 @@ pub fn parse_trigger_output(stdout: &str) -> AppResult<TriggerEvidence> {
             }
         }
         if outer_type == "step_finish" || part_type == "step-finish" {
+            let tokens = part
+                .get("tokens")
+                .and_then(|t| t.as_object())
+                .ok_or_else(|| {
+                    AppError::runtime(
+                        "trigger_unproven",
+                        "opencode step_finish event carries no token counters",
+                    )
+                })?;
+            if tokens.get("input").and_then(|x| x.as_u64()).is_none()
+                || tokens.get("output").and_then(|x| x.as_u64()).is_none()
+            {
+                return Err(AppError::runtime(
+                    "trigger_unproven",
+                    "opencode step_finish token counters are incomplete",
+                ));
+            }
             steps += 1;
-            if let Some(tokens) = part.get("tokens") {
-                add_u64(&mut input_uncached, tokens.get("input"));
-                add_u64(&mut output, tokens.get("output"));
-                add_u64(&mut reasoning, tokens.get("reasoning"));
-                if let Some(cache) = tokens.get("cache") {
-                    add_u64(&mut cache_read, cache.get("read"));
-                    add_u64(&mut cache_write, cache.get("write"));
-                }
+            add_u64(&mut input_uncached, tokens.get("input"));
+            add_u64(&mut output, tokens.get("output"));
+            add_u64(&mut reasoning, tokens.get("reasoning"));
+            if let Some(cache) = tokens.get("cache") {
+                add_u64(&mut cache_read, cache.get("read"));
+                add_u64(&mut cache_write, cache.get("write"));
             }
         }
     }
@@ -553,6 +567,30 @@ mod tests {
     fn missing_step_finish_is_failure() {
         let out = r#"{"type":"step_start","part":{"type":"step-start"}}"#;
         assert!(parse_trigger_output(out).is_err());
+    }
+
+    #[test]
+    fn step_finish_without_tokens_is_failure() {
+        let out = r#"{"type":"step_finish","part":{"type":"step-finish","reason":"stop"}}
+{"type":"step_finish","part":{"type":"step-finish","tokens":{"input":10}}}"#;
+        let err = parse_trigger_output(out).unwrap_err();
+        assert_eq!(err.class, "trigger_unproven");
+    }
+
+    #[test]
+    fn rejects_opencode_auth_dir_not_named_opencode() {
+        let profile = Profile {
+            provider: "opencode".into(),
+            auth_dir: "C:\\data\\other".into(),
+            enabled: true,
+            model: None,
+            effort: None,
+            prompt: None,
+            cli_path: None,
+            extra_args: None,
+        };
+        let err = prepare_trigger(&profile, &crate::config::Config::default()).unwrap_err();
+        assert_eq!(err.class, "usage");
     }
 
     #[test]

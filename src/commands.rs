@@ -1,13 +1,15 @@
 use crate::config::{load_config, Config, Profile, ProviderOverride};
 use crate::error::{AppError, AppResult, EXIT_FAILURE, EXIT_OK};
 use crate::guard::{evaluate, Eligibility};
-use crate::paths::{absolute_string, ensure_dir, expand_path, Paths};
+use crate::paths::{
+    absolute_string, ensure_dir, expand_path, normalize_path, write_atomic_file, Paths,
+};
 use crate::providers::{all_meta, find_meta, resolve_model, ProviderMeta};
 use crate::providers::{claude, codex, opencode};
 use crate::report::{
     render_summary, render_trigger_human, ReportError, ReportSummary, TriggerReport,
 };
-use crate::runner::{run, RunSpec};
+use crate::runner::{redact_secrets, run, RunSpec};
 use crate::scanner::scan_into;
 use crate::schedule::{
     effective_every_period, format_local_hhmm, looks_like_time, next_daily_occurrence,
@@ -18,7 +20,6 @@ use crate::usage::{UsageSnapshot, UsageWindow};
 use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -135,14 +136,96 @@ fn table_unicode(headers: &[&str], rows: &[Vec<String>]) -> String {
     out
 }
 
-pub fn read_profile_usage(profile: &Profile) -> AppResult<UsageSnapshot> {
+fn load_retry_state(paths: &Paths) -> std::collections::BTreeMap<String, DateTime<Utc>> {
+    let path = paths.retry_path();
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save_retry_state(
+    paths: &Paths,
+    state: &std::collections::BTreeMap<String, DateTime<Utc>>,
+) -> AppResult<()> {
+    let text = serde_json::to_string_pretty(state)?;
+    write_atomic_file(&paths.retry_path(), text.as_bytes(), false).map_err(|e| {
+        AppError::runtime(
+            "state",
+            format!(
+                "could not save retry state {}: {e}",
+                paths.retry_path().display()
+            ),
+        )
+    })
+}
+
+fn retry_remaining_seconds(paths: &Paths, name: &str) -> Option<i64> {
+    let _lock = crate::paths::acquire_lock("retry-state").ok()?;
+    let mut state = load_retry_state(paths);
+    let now = Utc::now();
+    let Some(until) = state.get(name).copied() else {
+        return None;
+    };
+    if until > now {
+        Some((until - now).num_seconds().max(1))
+    } else {
+        state.remove(name);
+        let _ = save_retry_state(paths, &state);
+        None
+    }
+}
+
+fn record_retry_after(paths: &Paths, name: &str, seconds: u64) {
+    if let Ok(_lock) = crate::paths::acquire_lock("retry-state") {
+        let mut state = load_retry_state(paths);
+        state.insert(
+            name.to_string(),
+            Utc::now() + ChronoDuration::seconds(seconds as i64),
+        );
+        let _ = save_retry_state(paths, &state);
+    }
+}
+
+fn clear_retry_after(paths: &Paths, name: &str) {
+    if let Ok(_lock) = crate::paths::acquire_lock("retry-state") {
+        let mut state = load_retry_state(paths);
+        if state.remove(name).is_some() {
+            let _ = save_retry_state(paths, &state);
+        }
+    }
+}
+
+fn parse_retry_after_seconds(message: &str) -> u64 {
+    let lower = message.to_ascii_lowercase();
+    let Some(pos) = lower.find("retry after ") else {
+        return 60;
+    };
+    let digits: String = lower[pos + "retry after ".len()..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse().unwrap_or(60).max(1)
+}
+
+pub fn read_profile_usage(
+    paths: &Paths,
+    name: &str,
+    profile: &Profile,
+) -> AppResult<UsageSnapshot> {
     let meta = find_meta(&profile.provider).ok_or_else(|| {
         AppError::usage(format!(
             "provider '{}' is not supported by this build",
             profile.provider
         ))
     })?;
-    match meta.id {
+    if let Some(remaining) = retry_remaining_seconds(paths, name) {
+        return Err(AppError::runtime(
+            "rate_limited",
+            format!("profile '{name}' is rate limited; retry after {remaining} seconds"),
+        ));
+    }
+    let result = match meta.id {
         "codex" => codex::read_usage(Path::new(&profile.auth_dir), profile.cli_path.as_deref()),
         "claude" => claude::read_usage(Path::new(&profile.auth_dir)),
         "opencode" => opencode::read_usage(Path::new(&profile.auth_dir)),
@@ -150,23 +233,59 @@ pub fn read_profile_usage(profile: &Profile) -> AppResult<UsageSnapshot> {
             "provider '{}' is not supported by this build",
             meta.id
         ))),
+    };
+    match result {
+        Ok(snapshot) => {
+            clear_retry_after(paths, name);
+            Ok(snapshot)
+        }
+        Err(e) => {
+            if e.class == "rate_limited" {
+                record_retry_after(paths, name, parse_retry_after_seconds(&e.message));
+            }
+            Err(e)
+        }
     }
+}
+
+const HISTORY_MAX_LINES: usize = 500;
+const HISTORY_MAX_BYTES: usize = 512 * 1024;
+
+fn bounded_history(existing: &str, new_line: &str) -> String {
+    let mut lines: Vec<&str> = existing.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines.push(new_line);
+    if lines.len() > HISTORY_MAX_LINES {
+        let excess = lines.len() - HISTORY_MAX_LINES;
+        lines.drain(0..excess);
+    }
+    let mut bytes = 0usize;
+    let mut start = lines.len();
+    for idx in (0..lines.len()).rev() {
+        let add = lines[idx].len() + 1;
+        if bytes + add > HISTORY_MAX_BYTES && start < lines.len() {
+            break;
+        }
+        bytes += add;
+        start = idx;
+    }
+    let mut out = lines[start..].join("\n");
+    out.push('\n');
+    out
 }
 
 fn append_history(ctx: &Ctx, config: &Config, report: &TriggerReport) {
     if !config.defaults.history_enabled() || report.result == "dry_run" {
         return;
     }
-    if let Ok(line) = serde_json::to_string(report) {
-        if let Some(parent) = ctx.paths.history_path().parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        if let Ok(mut f) = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(ctx.paths.history_path())
-        {
-            let _ = writeln!(f, "{line}");
+    let Ok(line) = serde_json::to_string(report) else {
+        return;
+    };
+    let path = ctx.paths.history_path();
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let text = bounded_history(&existing, &line);
+    if let Err(e) = write_atomic_file(&path, text.as_bytes(), false) {
+        if ctx.verbose {
+            eprintln!("verbose: could not write history {}: {e}", path.display());
         }
     }
 }
@@ -201,11 +320,18 @@ pub fn run_trigger_for_profile(
         Err(e) => return failed_report(name, "unknown", &e.class, &e.message, None),
     };
     let provider = profile.provider.clone();
+    let _trigger_lock = match crate::paths::acquire_lock(&crate::paths::trigger_lock_name(name)) {
+        Ok(f) => f,
+        Err(e) => return failed_report(name, &provider, &e.class, &e.message, None),
+    };
+    if ctx.verbose {
+        eprintln!("verbose: trigger lock acquired for {name}");
+    }
     let resolved = match resolve_model(profile, config) {
         Ok(r) => r,
         Err(e) => return failed_report(name, &provider, &e.class, &e.message, None),
     };
-    let snapshot = match read_profile_usage(profile) {
+    let snapshot = match read_profile_usage(&ctx.paths, name, profile) {
         Ok(s) => s,
         Err(e) => return failed_report(name, &provider, &e.class, &e.message, None),
     };
@@ -260,7 +386,7 @@ pub fn run_trigger_for_profile(
 
     if dry_run {
         let cleanup = plan.cwd.clone();
-        let _ = fs::remove_dir_all(cleanup);
+        crate::providers::common::remove_temp_workspace(&cleanup);
         let mut r = TriggerReport::base(name, &provider);
         r.result = "dry_run".into();
         r.model = model;
@@ -275,7 +401,7 @@ pub fn run_trigger_for_profile(
         "opencode" => opencode::execute_trigger(&plan),
         _ => codex::execute_trigger(&plan),
     };
-    let _ = fs::remove_dir_all(&plan.cwd);
+    crate::providers::common::remove_temp_workspace(&plan.cwd);
     let (evidence, duration_ms) = match result {
         Ok(v) => v,
         Err(e) => {
@@ -303,7 +429,7 @@ pub fn run_trigger_for_profile(
         let mut last_window: Option<UsageWindow> = None;
         let mut anchored = false;
         loop {
-            match read_profile_usage(profile) {
+            match read_profile_usage(&ctx.paths, name, profile) {
                 Ok(s) => {
                     if let Some(session) = &s.session {
                         last_window = Some(session.clone());
@@ -367,12 +493,21 @@ pub fn cmd_list(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
         .filter(|(_, p)| p.enabled)
         .collect();
 
+    if ctx.verbose {
+        eprintln!(
+            "verbose: reading usage for {} enabled profile(s)",
+            enabled_targets.len()
+        );
+    }
+
     let results: Vec<AppResult<UsageSnapshot>> = thread::scope(|scope| {
         let handles: Vec<_> = enabled_targets
             .iter()
-            .map(|(_, p)| {
+            .map(|(name, p)| {
                 let p = p.clone();
-                scope.spawn(move || read_profile_usage(&p))
+                let name = name.clone();
+                let paths = ctx.paths.clone();
+                scope.spawn(move || read_profile_usage(&paths, &name, &p))
             })
             .collect();
         handles
@@ -461,7 +596,8 @@ pub fn cmd_list(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
                         // handled by enabled branch only
                     } else {
                         any_failed = true;
-                        obj["error"] = json!({"class": e.class, "message": e.message});
+                        obj["error"] =
+                            json!({"class": e.class, "message": redact_secrets(&e.message)});
                     }
                     session_cell = "error".into();
                     weekly_cell = "-".into();
@@ -502,6 +638,9 @@ pub fn cmd_list(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
 
 pub fn cmd_scan(ctx: &Ctx) -> AppResult<i32> {
     let mut config = load_config(&ctx.paths)?;
+    if ctx.verbose {
+        eprintln!("verbose: scanning known auth locations");
+    }
     let outcome = scan_into(&mut config, &ctx.paths)?;
     config.save(&ctx.paths.config_file)?;
     if ctx.json {
@@ -787,6 +926,22 @@ pub struct ProfileAddArgs {
     pub extra_args: Vec<String>,
 }
 
+fn validate_opencode_data_dir(dir: &Path) -> AppResult<()> {
+    if dir.file_name().and_then(|n| n.to_str()) != Some("opencode") {
+        return Err(AppError::usage(format!(
+            "OpenCode Go data folder must be named 'opencode' (got {}); pass --auth-dir pointing at the OpenCode data directory",
+            dir.display()
+        )));
+    }
+    if !opencode::has_store(dir) {
+        return Err(AppError::usage(format!(
+            "{} is not an OpenCode data folder (no opencode.db or auth.json); run `opencode auth login` or point --auth-dir at the data directory",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
 fn detect_provider_from_dir(dir: &Path) -> Option<&'static str> {
     if dir.join("opencode.db").is_file() {
         return Some("opencode");
@@ -850,6 +1005,7 @@ pub fn cmd_profile_add(ctx: &Ctx, args: ProfileAddArgs) -> AppResult<i32> {
                         "OpenCode Go data folder with opencode.db/auth.json was not found; pass --auth-dir <opencode data dir> or run `opencode auth login` first",
                     )
                 })?;
+                validate_opencode_data_dir(&dir)?;
                 (meta.id.to_string(), absolute_string(&dir))
             } else {
                 let dir = ctx.paths.accounts_dir().join(&args.name);
@@ -913,11 +1069,8 @@ pub fn cmd_profile_add(ctx: &Ctx, args: ProfileAddArgs) -> AppResult<i32> {
                 }
                 ensure_dir(&dir)?;
             }
-            if meta.id == "opencode" && !opencode::has_store(&dir) {
-                return Err(AppError::usage(format!(
-                    "{} is not an OpenCode data folder (no opencode.db or auth.json); run `opencode auth login` or point --auth-dir at the data directory",
-                    dir.display()
-                )));
+            if meta.id == "opencode" {
+                validate_opencode_data_dir(&dir)?;
             }
             (meta.id.to_string(), absolute_string(&dir))
         }
@@ -1057,8 +1210,19 @@ pub fn cmd_profile_remove(ctx: &Ctx, name: &str) -> AppResult<i32> {
         .filter(|t| t.profile == name)
         .map(|t| t.id)
         .collect();
+    let mut errors = Vec::new();
     for id in &ids {
-        let _ = backend.unregister(*id);
+        if let Err(e) = backend.unregister(*id) {
+            errors.push(format!("{id}: {}", e.message));
+        }
+    }
+    if !errors.is_empty() {
+        return Err(AppError::runtime(
+            "scheduler_error",
+            format!("could not unregister timer(s): {}", errors.join("; ")),
+        ));
+    }
+    for id in &ids {
         store.remove_id(*id);
     }
     if !ids.is_empty() {
@@ -1076,6 +1240,11 @@ pub fn cmd_profile_remove(ctx: &Ctx, name: &str) -> AppResult<i32> {
 // ---------------- auth ----------------
 
 pub fn cmd_auth_login(ctx: &Ctx, profile_name: &str) -> AppResult<i32> {
+    if ctx.json {
+        return Err(AppError::usage(
+            "tt auth login is interactive and does not support --json; run it without --json",
+        ));
+    }
     let config = load_config(&ctx.paths)?;
     let profile = config.profile(profile_name)?;
     let meta = find_meta(&profile.provider).ok_or_else(|| {
@@ -1212,6 +1381,7 @@ pub fn cmd_doctor(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
             if status == "fail" {
                 any_fail = true;
             }
+            let detail = redact_secrets(detail);
             checks.push(json!({"name": name, "status": status, "detail": detail}));
             lines.push(format!(
                 "  {:<11} {:<5} {}",
@@ -1267,6 +1437,41 @@ pub fn cmd_doctor(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
                 Err(e) => push("cli", "fail", &e.message, &mut checks, &mut lines),
             }
 
+            if profile.provider == "codex" {
+                match codex::probe_help(&program, &profile.auth_dir) {
+                    Some(help) => {
+                        let missing = codex::missing_required_flags(&help);
+                        if missing.is_empty() {
+                            push(
+                                "flags",
+                                "ok",
+                                "required codex exec flags supported",
+                                &mut checks,
+                                &mut lines,
+                            );
+                        } else {
+                            push(
+                                "flags",
+                                "fail",
+                                &format!(
+                                    "codex exec is missing required flags: {}",
+                                    missing.join(", ")
+                                ),
+                                &mut checks,
+                                &mut lines,
+                            );
+                        }
+                    }
+                    None => push(
+                        "flags",
+                        "fail",
+                        "could not read `codex exec --help` to verify flags",
+                        &mut checks,
+                        &mut lines,
+                    ),
+                }
+            }
+
             let auth_check = match profile.provider.as_str() {
                 "claude" => claude::check_auth(Path::new(&profile.auth_dir)),
                 "opencode" => opencode::check_auth(Path::new(&profile.auth_dir)),
@@ -1283,7 +1488,7 @@ pub fn cmd_doctor(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
                 Err(msg) => push("auth", "fail", &msg, &mut checks, &mut lines),
             }
 
-            match read_profile_usage(profile) {
+            match read_profile_usage(&ctx.paths, name, profile) {
                 Ok(snap) => {
                     let detail = if snap.session.is_some() {
                         "usage source reachable; rolling session window present"
@@ -1328,6 +1533,9 @@ pub fn cmd_trigger(
 ) -> AppResult<i32> {
     let config = load_config(&ctx.paths)?;
     let targets = config.resolve_targets(profiles, all, "tt t")?;
+    if ctx.verbose {
+        eprintln!("verbose: triggering {} profile(s)", targets.len());
+    }
     let mut reports = Vec::new();
     for name in &targets {
         let report = run_trigger_for_profile(ctx, &config, name, dry_run, timeout, true);
@@ -1363,6 +1571,12 @@ pub fn cmd_purge(ctx: &Ctx, yes: bool) -> AppResult<i32> {
     let backend = default_backend();
     let store = ScheduleStore::load(&ctx.paths.schedules_path()).unwrap_or_default();
     let task_ids: Vec<u64> = store.timers.iter().map(|t| t.id).collect();
+    let config_exists = config_path.exists();
+    let config_before = if config_exists {
+        crate::config::Config::load(&config_path).ok()
+    } else {
+        None
+    };
 
     let has_any =
         config_path.exists() || state_dir.exists() || accounts_dir.exists() || !task_ids.is_empty();
@@ -1421,7 +1635,22 @@ pub fn cmd_purge(ctx: &Ctx, yes: bool) -> AppResult<i32> {
         false
     };
     let accounts_removed = if accounts_dir.exists() {
-        fs::remove_dir_all(&accounts_dir).is_ok()
+        if !config_exists {
+            fs::remove_dir_all(&accounts_dir).is_ok()
+        } else if let Some(cfg) = &config_before {
+            // Only delete the managed `accounts/<profile>` folders; custom auth dirs are kept.
+            for (name, profile) in &cfg.profiles {
+                let expected = normalize_path(&accounts_dir.join(name));
+                let actual = normalize_path(Path::new(&profile.auth_dir));
+                if expected == actual && expected.is_dir() {
+                    let _ = fs::remove_dir_all(&expected);
+                }
+            }
+            let _ = fs::remove_dir(&accounts_dir); // succeeds only when empty
+            !accounts_dir.exists()
+        } else {
+            false
+        }
     } else {
         false
     };
@@ -1512,18 +1741,33 @@ fn schedule_remove(ctx: &Ctx, ids: &[String]) -> AppResult<i32> {
         }
     }
     let backend = default_backend();
+    let mut errors = Vec::new();
+    let mut removed = Vec::new();
     for id in &parsed {
-        let _ = backend.unregister(*id);
-        store.remove_id(*id);
+        match backend.unregister(*id) {
+            Ok(()) => {
+                store.remove_id(*id);
+                removed.push(*id);
+            }
+            Err(e) => errors.push(format!("{id}: {}", e.message)),
+        }
     }
-    store.save(&ctx.paths.schedules_path())?;
+    if !removed.is_empty() {
+        store.save(&ctx.paths.schedules_path())?;
+    }
+    if !errors.is_empty() {
+        return Err(AppError::runtime(
+            "scheduler_error",
+            format!("could not unregister timer(s): {}", errors.join("; ")),
+        ));
+    }
     if ctx.json {
-        ctx.print_json(&json!({"removed": parsed}));
+        ctx.print_json(&json!({"removed": removed}));
     } else {
         println!(
             "Removed timer{} {}.",
-            if parsed.len() == 1 { "" } else { "s" },
-            parsed
+            if removed.len() == 1 { "" } else { "s" },
+            removed
                 .iter()
                 .map(|i| i.to_string())
                 .collect::<Vec<_>>()
@@ -1557,15 +1801,30 @@ fn schedule_clear(ctx: &Ctx, config: &Config, profiles: &[String], all: bool) ->
         .map(|t| t.id)
         .collect();
     let backend = default_backend();
+    let mut errors = Vec::new();
+    let mut cleared = Vec::new();
     for id in &ids {
-        let _ = backend.unregister(*id);
-        store.remove_id(*id);
+        match backend.unregister(*id) {
+            Ok(()) => {
+                store.remove_id(*id);
+                cleared.push(*id);
+            }
+            Err(e) => errors.push(format!("{id}: {}", e.message)),
+        }
     }
-    store.save(&ctx.paths.schedules_path())?;
+    if !cleared.is_empty() {
+        store.save(&ctx.paths.schedules_path())?;
+    }
+    if !errors.is_empty() {
+        return Err(AppError::runtime(
+            "scheduler_error",
+            format!("could not unregister timer(s): {}", errors.join("; ")),
+        ));
+    }
     if ctx.json {
-        ctx.print_json(&json!({"cleared": ids, "profiles": targets}));
+        ctx.print_json(&json!({"cleared": cleared, "profiles": targets}));
     } else {
-        println!("Cleared {} timer(s).", ids.len());
+        println!("Cleared {} timer(s).", cleared.len());
     }
     Ok(EXIT_OK)
 }
@@ -1574,7 +1833,7 @@ fn advance_repeating(timer: &mut Timer, now: DateTime<Utc>) {
     match timer.kind {
         TimerKind::Daily => {
             if let Some(minute) = timer.at_minute {
-                timer.next_at = next_daily_occurrence(minute, Local::now());
+                timer.next_at = next_daily_occurrence(minute, now.with_timezone(&Local));
             }
         }
         TimerKind::Every => {
@@ -1632,25 +1891,38 @@ fn schedule_fire(ctx: &Ctx, config: &Config, id_str: &str) -> AppResult<i32> {
     }
     append_history(ctx, config, &report);
 
+    let mut scheduler_error: Option<AppError> = None;
     match timer.kind {
         TimerKind::Once => {
-            let _ = backend.unregister(id);
+            if let Err(e) = backend.unregister(id) {
+                scheduler_error = Some(e);
+            }
             store.remove_id(id);
         }
         TimerKind::Daily | TimerKind::Every => {
-            if let Some(t) = store.timers.iter_mut().find(|t| t.id == id) {
+            let exe = std::env::current_exe().map_err(|e| {
+                AppError::runtime(
+                    "scheduler_error",
+                    format!("could not locate tt executable: {e}"),
+                )
+            })?;
+            let register_result = if let Some(t) = store.timers.iter_mut().find(|t| t.id == id) {
                 advance_repeating(t, now);
-                let exe = std::env::current_exe().map_err(|e| {
-                    AppError::runtime(
-                        "scheduler_error",
-                        format!("could not locate tt executable: {e}"),
-                    )
-                })?;
-                backend.register(t, &exe)?;
+                backend.register(t, &exe)
+            } else {
+                Ok(())
+            };
+            if let Err(e) = register_result {
+                // The fired task is gone; do not leave a stale timer with no OS task.
+                store.remove_id(id);
+                scheduler_error = Some(e);
             }
         }
     }
     store.save(&ctx.paths.schedules_path())?;
+    if let Some(e) = scheduler_error {
+        return Err(e);
+    }
 
     let summary = ReportSummary::from_reports(std::slice::from_ref(&report));
     if ctx.json {
@@ -1853,4 +2125,47 @@ pub fn cmd_schedule(ctx: &Ctx, args: &[String], every: Option<&str>, all: bool) 
         }
     }
     Ok(EXIT_OK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn bounded_history_keeps_newest_entries_and_line_limit() {
+        let existing: String = (0..600).map(|i| format!("line-{i}\n")).collect();
+        let out = bounded_history(&existing, "newest");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), HISTORY_MAX_LINES);
+        assert_eq!(lines.last().copied(), Some("newest"));
+        assert_eq!(lines.first().copied(), Some("line-101"));
+        assert!(out.len() <= HISTORY_MAX_BYTES);
+    }
+
+    #[test]
+    fn bounded_history_respects_byte_limit() {
+        let big = "x".repeat(HISTORY_MAX_BYTES / 2);
+        let existing = format!("{big}\n{big}\n{big}\n");
+        let out = bounded_history(&existing, "newest");
+        assert!(out.len() <= HISTORY_MAX_BYTES);
+        assert!(out.ends_with("newest\n"));
+        assert_eq!(out.lines().count(), 2);
+    }
+
+    #[test]
+    fn daily_advance_uses_supplied_now_not_wall_clock() {
+        let mut timer = Timer {
+            id: 1,
+            profile: "work".into(),
+            kind: TimerKind::Daily,
+            spec: "10:00".into(),
+            next_at: Utc.with_ymd_and_hms(2020, 1, 2, 9, 0, 0).unwrap(),
+            at_minute: Some(600),
+            period_seconds: None,
+        };
+        let now = Utc.with_ymd_and_hms(2020, 1, 2, 9, 30, 0).unwrap();
+        advance_repeating(&mut timer, now);
+        assert!(timer.next_at < Utc.with_ymd_and_hms(2021, 1, 1, 0, 0, 0).unwrap());
+    }
 }

@@ -39,6 +39,7 @@ jobs:
               cp target/release/token-trigger.exe "dist/${name}/"
               cp target/release/tt.exe "dist/${name}/"
               cp README.md "dist/${name}/"
+              cp LICENSE "dist/${name}/"
               cp "docs/releases/v${version}.md" "dist/${name}/RELEASE_NOTES.md"
               (cd dist && 7z a "${name}.zip" "${name}" >/dev/null)
               cp "dist/${name}.zip" "release/${name}.zip"
@@ -47,6 +48,7 @@ jobs:
               cp target/release/token-trigger "dist/${name}/"
               cp target/release/tt "dist/${name}/"
               cp README.md "dist/${name}/"
+              cp LICENSE "dist/${name}/"
               cp "docs/releases/v${version}.md" "dist/${name}/RELEASE_NOTES.md"
               tar -czf "dist/${name}.tar.gz" -C dist "${name}"
               cp "dist/${name}.tar.gz" "release/${name}.tar.gz"
