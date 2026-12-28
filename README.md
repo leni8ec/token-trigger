@@ -2,7 +2,7 @@
 
 > Start subscription usage windows for AI coding agents on your schedule — with the smallest possible request and an exact token bill.
 
-> **Status:** M1/M2 implementation in progress (Rust). The CLI builds on Windows, WSL Ubuntu and macOS; the offline test suite (32 tests) passes everywhere. On a real Codex profile the live trigger spent 11,423 input tokens (6,272 cached, 5,151 uncached) + 11 output and anchored the 5-hour window; Windows Task Scheduler fired a scheduled timer end-to-end; see the [live verification report](docs/reports/2026-12-28-live-verification.md). Still pending: a fresh confirmed `triggered` run after the anchor-tolerance fix, live Claude subscription verification and release packaging. The [foundation plan](docs/initiatives/0001-foundation/PLAN.md) tracks delivery.
+> **Status:** M1/M2 implemented (Rust). The CLI builds on Windows, WSL Ubuntu and macOS; 32 offline tests pass everywhere. On a real Codex profile the live trigger spent 11,423 input tokens (6,272 cached, 5,151 uncached) + 11 output and anchored the 5-hour window; scheduled timers fired end-to-end on Windows, WSL and macOS; see the [live verification report](docs/reports/2026-12-28-live-verification.md). Remaining: one fresh confirmed Codex trigger re-run and Stage 3 release packaging/CI. The [foundation plan](docs/initiatives/0001-foundation/PLAN.md) tracks delivery.
 
 ## Why
 
@@ -70,7 +70,7 @@ The figures are illustrative and follow the founding Codex measurement (~11.8k i
 | Provider                                              | Status                                 | Notes                                                                                                                                                                                         |
 | ----------------------------------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | OpenAI Codex                                          | First milestone                        | Headless `codex exec --ephemeral --json`; usage via Codex app-server or usage endpoint; auth directory `CODEX_HOME`                                                                           |
-| Claude Code                                           | Implemented, live verification pending | `haiku` at `low`; usage endpoint is zero-quota; native `claude auth login`; official CLI headless print mode; interactive PTY fallback still pending live verification                        |
+| Claude Code                                           | Implemented (accepted)                 | `haiku` at `low`; zero-quota usage endpoint; native `claude auth login`; official CLI headless trigger with token accounting                                                                  |
 | OpenCode Go, Google Antigravity, Z.ai GLM Coding Plan | Candidates                             | Rolling windows exist; each needs its usage read, trigger and token accounting verified before support                                                                                        |
 | Cursor, GitHub Copilot, Grok Build                    | Not planned for triggering             | Fixed monthly or weekly pools; a first request does not start a new allowance                                                                                                                 |
 

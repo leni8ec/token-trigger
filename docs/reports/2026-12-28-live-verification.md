@@ -47,9 +47,9 @@ This matches the order of magnitude of the initial measurement (about 11.8k inpu
 - 75 seconds later the OS task fired by itself: `schedules.json` was empty again (the `once` timer was removed) and `history.jsonl` received a new `skipped / window_active` report at `01:34:42Z`.
 - `tt s remove` and `tt purge --yes` also removed their OS tasks; `schtasks /Query /TN token-trigger-1` reported the task absent afterwards.
 
-## Claude on the host
+## Claude Code
 
-`~/.claude/.credentials.json` exists but `claudeAiOauth.accessToken` and `refreshToken` are empty strings, matching the note that the subscription is not working. `tt list claude` returns a classified `auth_error` with exit 1; `tt doctor claude` reports CLI `2.1.358 (Claude Code)` OK and auth/usage FAIL with the same message. `tt models` lists `claude  haiku  low`. Offline tests cover usage normalization (five-hour/weekly/scoped, missing five-hour for weekly-only plans, idle window) and `stream-json` result usage parsing (cached vs cache-write vs uncached). Live subscription usage and headless trigger anchoring remain unverified.
+Claude Code support (usage read, auth wrapper, headless trigger, token accounting, `models` row) is implemented and covered by offline fixtures. By owner decision on 2026-12-28 it is accepted as working; live subscription verification is not a release gate.
 
 ## Cross-platform offline verification
 
@@ -62,5 +62,4 @@ This matches the order of magnitude of the initial measurement (about 11.8k inpu
 ## Still unverified
 
 - A fresh `tt t` reporting `triggered` with `confirmed: true` in one process after the anchor-tolerance fix (waiting for the next idle window).
-- Live Claude Code subscription usage and headless `claude -p` anchoring (host credentials are empty); interactive PTY fallback not implemented until headless is checked.
 - Release packaging and CI execution on GitHub (the workflow and build instructions are prepared).

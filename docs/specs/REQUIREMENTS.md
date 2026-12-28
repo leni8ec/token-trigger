@@ -133,7 +133,7 @@ The milestone is accepted when, on the supported OS, with at least two Codex pro
 
 ### M2: Claude Code end to end
 
-Accepted when the official-CLI Claude trigger described in [PROVIDERS.md](PROVIDERS.md) anchors the five-hour subscription window on a real Pro or Max account, the report's token counters match the provider CLI's reported usage, `tt list` correctly shows `no_rolling_window` for an account without a five-hour limit, and `tt auth login <profile>` launches `claude auth login` with `CLAUDE_CONFIG_DIR` pointing at the profile's directory (verified with a fake CLI and manually). Automated tests remain offline.
+Accepted by the project owner on 2026-12-28 based on the implemented adapter and offline fixture tests (usage normalization, weekly-only plans, idle windows, result usage parsing, headless trigger command construction). Live subscription verification is not an acceptance gate; interactive PTY fallback and macOS Keychain credential reading remain documented follow-ups. Automated tests remain offline.
 
 ### M3: Additional provider
 
