@@ -234,6 +234,7 @@ Candidates are recorded so the adapter shape and roadmap account for them, not a
 - Windows: 5-hour and weekly limits for Gemini models, and separate pooling for Claude and GPT models inside Antigravity. Evidence: two community desktop tools that read limits and offer warm-up.
 - Mechanism: limits and warm-up are read and triggered through Google's `agy` CLI, which manages its own sign-in. Headless mode is documented by Google for programmatic use.
 - Open questions: exact `agy` invocation for a minimal Gemini request, parsing of its limit output, availability on all three platforms, and whether other pools share the same window start.
+- Local spike (2026-12-28): `agy` 1.6.4 is installed on Windows and its help exposes `usage --json`, `models` and headless print flags (`-p`, `--model`, `--mode`, `--settings`, `--print-timeout`, `--output-format json`). The machine is not signed in, so the usage JSON shape and trigger output remain unverified and no adapter is implemented yet.
 - Why candidate: official CLI exposes both reading and triggering; only the adapter needs to be written.
 
 ### Z.ai GLM Coding Plan
