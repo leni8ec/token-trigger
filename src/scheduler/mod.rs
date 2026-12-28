@@ -275,9 +275,14 @@ impl ScheduleBackend for LinuxSystemdBackend {
             .next_at
             .with_timezone(&Local)
             .format("%Y-%m-%d %H:%M:%S");
-        let exe = executable.to_string_lossy();
+        let exe_str = executable.to_string_lossy();
+        let exe = if exe_str.chars().any(|c| c.is_whitespace()) {
+            format!("\"{exe_str}\"")
+        } else {
+            exe_str.to_string()
+        };
         let service = format!(
-            "[Unit]\nDescription=token-trigger timer {id}\n\n[Service]\nType=oneshot\nExecStart=\"{exe}\" s fire {id}\n",
+            "[Unit]\nDescription=token-trigger timer {id}\n\n[Service]\nType=oneshot\nExecStart={exe} s fire {id}\n",
             id = timer.id
         );
         let unit = format!(

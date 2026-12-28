@@ -288,8 +288,12 @@ fn window_from_parts(
         if let Some(rem) = reset_after_seconds {
             anchored = rem < window_seconds;
         } else if let Some(reset) = resets_at_raw {
+            // Idle windows report a full-length placeholder reset time that slides forward;
+            // an anchored window has strictly less than its full length remaining. Allow
+            // only a tiny tolerance for clock/request skew so a freshly started window
+            // (seconds old) is still recognized as anchored.
             let remaining = (reset - now).num_seconds();
-            anchored = remaining <= (window_seconds as i64) - 60;
+            anchored = remaining <= (window_seconds as i64) - 2;
         }
     }
     UsageWindow {
@@ -857,6 +861,37 @@ mod tests {
         assert_eq!(session.used_percent, 12.0);
         let weekly = snap.weekly.unwrap();
         assert_eq!(weekly.window_seconds, 604800);
+    }
+
+    #[test]
+    fn freshly_anchored_window_vs_idle_placeholder() {
+        let now = DateTime::parse_from_rfc3339("2026-12-28T01:31:11Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        // Window started ~12 seconds ago: resets_at is now + 17988 seconds. Must be anchored.
+        let fresh = window_from_parts(
+            "session",
+            18000,
+            0.0,
+            None,
+            Some(now + chrono::Duration::seconds(17988)),
+            now,
+            false,
+        );
+        assert!(fresh.anchored);
+        assert!(fresh.resets_at.is_some());
+        // Idle placeholder: resets_at is exactly now + 18000 seconds. Must stay idle.
+        let idle = window_from_parts(
+            "session",
+            18000,
+            0.0,
+            None,
+            Some(now + chrono::Duration::seconds(18000)),
+            now,
+            false,
+        );
+        assert!(!idle.anchored);
+        assert!(idle.resets_at.is_none());
     }
 
     #[test]

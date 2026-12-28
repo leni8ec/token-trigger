@@ -62,6 +62,36 @@ impl CmdOutput {
     }
 }
 
+/// Redact bearer tokens, JWTs and long token-like runs from text that may be shown to the user.
+pub fn redact_secrets(input: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut redact_next = false;
+    for word in input.split_whitespace() {
+        if redact_next {
+            out.push("[redacted]".into());
+            redact_next = false;
+            continue;
+        }
+        if word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("token") {
+            out.push(word.to_string());
+            redact_next = true;
+            continue;
+        }
+        let trimmed = word.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | '('));
+        let long_token = trimmed.len() >= 32
+            && trimmed
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            && trimmed.chars().any(|c| c.is_ascii_digit());
+        if long_token {
+            out.push("[redacted]".into());
+        } else {
+            out.push(word.to_string());
+        }
+    }
+    out.join(" ")
+}
+
 pub fn truncate_tail(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
@@ -300,6 +330,15 @@ mod tests {
         let s = "abcdefghij";
         assert_eq!(truncate_tail(s, 4), "…ghij");
         assert_eq!(truncate_tail(s, 100), s);
+    }
+
+    #[test]
+    fn redacts_bearer_and_long_tokens() {
+        let s = "failed Authorization: Bearer sk-1234567890abcdef1234567890abcdef1234 token=abc";
+        let r = redact_secrets(s);
+        assert!(!r.contains("sk-1234567890"));
+        assert!(r.contains("[redacted]"));
+        assert!(r.contains("failed Authorization: Bearer [redacted]"));
     }
 
     #[test]

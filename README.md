@@ -2,7 +2,7 @@
 
 > Start subscription usage windows for AI coding agents on your schedule — with the smallest possible request and an exact token bill.
 
-> **Status:** M1/M2 implementation in progress (Rust). The CLI builds on Windows, WSL Ubuntu and macOS; the offline test suite (30 tests) passes everywhere. Live Codex reading and guard skips are verified on real profiles; live trigger anchoring, Claude subscription verification and release packaging are still pending. The [foundation plan](docs/initiatives/0001-foundation/PLAN.md) tracks delivery.
+> **Status:** M1/M2 implementation in progress (Rust). The CLI builds on Windows, WSL Ubuntu and macOS; the offline test suite (32 tests) passes everywhere. On a real Codex profile the live trigger spent 11,423 input tokens (6,272 cached, 5,151 uncached) + 11 output and anchored the 5-hour window; Windows Task Scheduler fired a scheduled timer end-to-end; see the [live verification report](docs/reports/2026-12-28-live-verification.md). Still pending: a fresh confirmed `triggered` run after the anchor-tolerance fix, live Claude subscription verification and release packaging. The [foundation plan](docs/initiatives/0001-foundation/PLAN.md) tracks delivery.
 
 ## Why
 
@@ -86,6 +86,18 @@ Provider details and evidence: [docs/specs/PROVIDERS.md](docs/specs/PROVIDERS.md
 
 🎰 token-trigger is local-first: no telemetry, no project-operated servers, no credential copies, no automatic account rotation.
 
+## Build from source
+
+Prerequisites: a stable Rust toolchain (tested with Rust 1.101) and a C compiler/linker for the target — Visual Studio Build Tools or MinGW-w64 on Windows (the GNU rustup target needs MinGW), Xcode Command Line Tools on macOS, gcc on Linux.
+
+```sh
+cargo test
+cargo build --release
+# binaries: target/release/token-trigger and the tt shim
+```
+
+The `tt` shim forwards every invocation to `token-trigger`, so scripts can keep using short `tt` commands.
+
 ## Documentation
 
 Everything is indexed in [docs/INDEX.md](docs/INDEX.md).
@@ -98,6 +110,7 @@ Everything is indexed in [docs/INDEX.md](docs/INDEX.md).
 - [Provider research](docs/research/providers.md) — what is verified, what is community-reported, what is still unknown
 - [Prior art](docs/research/prior-art.md) — existing warm-up, switcher and monitor tools
 - [Foundation plan](docs/initiatives/0001-foundation/PLAN.md) — decisions, stages, risks
+- [Live verification report](docs/reports/2026-12-28-live-verification.md) — Windows/WSL/macOS checks and observed token baseline
 
 ## Main limitation
 

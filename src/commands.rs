@@ -182,7 +182,7 @@ fn failed_report(
     r.window_before = window_before;
     r.error = Some(ReportError {
         class: class.into(),
-        message: message.into(),
+        message: crate::runner::redact_secrets(message),
     });
     r
 }
@@ -296,11 +296,11 @@ pub fn run_trigger_for_profile(
     r.window_before = window_before;
 
     if confirm {
-        let deadline_secs = config.defaults.confirm_timeout_secs();
-        let start = Instant::now();
+        let budget = Duration::from_secs(config.defaults.confirm_timeout_secs().max(1));
+        let started = Instant::now();
         let mut last_window: Option<UsageWindow> = None;
         let mut anchored = false;
-        for attempt in 0..4 {
+        loop {
             match read_profile_usage(profile) {
                 Ok(s) => {
                     if let Some(session) = &s.session {
@@ -315,12 +315,12 @@ pub fn run_trigger_for_profile(
                     last_window = None;
                 }
             }
-            if start.elapsed() >= Duration::from_secs(deadline_secs) {
+            let elapsed = started.elapsed();
+            if elapsed >= budget {
                 break;
             }
-            if attempt < 3 {
-                thread::sleep(Duration::from_millis(750));
-            }
+            let sleep_for = Duration::from_millis(1000).min(budget - elapsed);
+            thread::sleep(sleep_for);
         }
         r.window_after = last_window;
         if anchored {

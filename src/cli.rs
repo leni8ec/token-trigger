@@ -238,11 +238,12 @@ pub fn run(args: Vec<String>) -> i32 {
     match result {
         Ok(code) => code,
         Err(e) => {
+            let message = crate::runner::redact_secrets(&e.message);
             if ctx.json {
-                let err = json!({"error": {"class": e.class, "message": e.message}});
+                let err = json!({"error": {"class": e.class, "message": message}});
                 println!("{err}");
             } else {
-                eprintln!("Error: {}", e.message);
+                eprintln!("Error: {message}");
             }
             e.exit_code
         }
