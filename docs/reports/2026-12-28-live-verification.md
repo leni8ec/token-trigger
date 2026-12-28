@@ -39,7 +39,19 @@ Run at `2026-12-28T01:30:59Z` on the idle `codex-work` profile with default mode
 
 This matches the order of magnitude of the initial measurement (about 11.8k input, ~6.27k cached, ~5.5k uncached, ~8 output) and is well below 0.1% of a 5-hour window.
 
-**Confirmation bug found and fixed.** The first report marked the result `unconfirmed` because the window was only ~12 seconds old and the anchored detector used a 60-second tolerance for the app-server `resetsAt` placeholder, so a freshly anchored window still looked idle. The HTTP usage endpoint and app-server both showed the reset time fixed at `06:30:59Z` (trigger + 5 hours) afterwards. The tolerance was reduced to 2 seconds, with unit tests `freshly_anchored_window_vs_idle_placeholder`; a subsequent `tt list codex-work` showed `anchored: true, resets_at: 2026-12-28T06:30:59Z`, and `tt t codex-work` returned `skipped / window_active` (exit 3). A fresh `triggered` (confirmed in-process) report still needs one re-run on the next idle window (after `06:30:59Z`).
+**Confirmation bug found and fixed.** The first report marked the result `unconfirmed` because the window was only ~12 seconds old and the anchored detector used a 60-second tolerance for the app-server `resetsAt` placeholder, so a freshly anchored window still looked idle. The HTTP usage endpoint and app-server both showed the reset time fixed at `06:30:59Z` (trigger + 5 hours) afterwards. The tolerance was reduced to 2 seconds, with unit tests `freshly_anchored_window_vs_idle_placeholder`; a subsequent `tt list codex-work` showed `anchored: true, resets_at: 2026-12-28T06:30:59Z`, and `tt t codex-work` returned `skipped / window_active` (exit 3).
+
+**Fresh confirmed trigger (closes M1 live re-check).** On 2026-12-28 at 23:34Z `tt list codex-work --json` showed the session idle (`anchored: false`, `used_percent: 0.0`). `tt t codex-work --json` (isolated live profile) then returned:
+
+| Field | Observed |
+| --- | --- |
+| Result | `triggered`, `confirmed: true`, exit 0 |
+| Model / effort | `gpt-6-luna` / `none` |
+| Proof | `turn.completed` |
+| Tokens | input **11,874** (cached **0**, uncached **11,874**), output **9**, total **11,883** |
+| Duration | 3,600 ms |
+| Reply | "Чем могу помочь?" |
+| Window before → after | idle (`anchored: false`, `resets_at: null`) → anchored (`used_percent: 0.0`, `resets_at: 2026-12-29T04:34:51Z`) |
 
 ### Windows Task Scheduler end-to-end
 
@@ -55,7 +67,7 @@ Verified on Windows on 2026-12-28 with OpenCode CLI 2.6.7 and its data folder `C
 - **Usage read:** `tt list opencode` showed SESSION `active, 2% used, resets in 4h 24m`, WEEKLY `5% used, resets in 6d 9h`, MONTHLY `86% used`. `--json` returned `windows.session` (kind `session`, 18,000 s, anchored), `windows.weekly` (604,800 s) and `windows.monthly` (2,592,000 s, 86%). `tt doctor opencode` reported CLI `opencode v2.6.7`, auth, usage and Windows Task Scheduler all OK.
 - **Guard:** `tt t opencode --dry-run --json` returned `skipped` with `skip_reason: "window_active"` and exit 3; no billable request was sent.
 - **Trigger path:** because the rolling window was already active (2%, resets `2026-12-28T19:06:57Z`) at check time, the guard skipped the normal `tt t opencode` run. The adapter trigger path (`prepare_trigger` + `execute_trigger`, same arguments and sanitized child environment) was exercised live directly through a temporary probe binary calling those same library functions: exit 0, JSONL `step_start` → `text` `"ok"` → `step_finish` (`reason: "stop"`), report reply `ok`, evidence `step_finish`, tokens input **12,336** (cached **8,192**, uncached **4,144**), output **26** (including reasoning), total **12,362**, duration ~9.5 s. An earlier direct `opencode run` probe with a Node script under the same reduced environment produced the same event shape (input 11,032, cached 1,280, uncached 9,752, output 3 + reasoning 68). A bare `.` prompt caused tool calls; the adapter default prompt `Reply with exactly: ok. Do not use any tools.` returned `ok` cleanly.
-- **Pending:** a full `tt t opencode` reporting `triggered` with `confirmed: true` on an idle rolling window, and an idle-window usage payload to confirm the anchored rule (`percent == 0` with no future `resets_at`). The rolling window resets at `2026-12-28T19:06:57Z`.
+- **Pending:** a full `tt t opencode` reporting `triggered` with `confirmed: true` on an idle rolling window, and an idle-window usage payload to confirm the anchored rule (`percent == 0` with no future `resets_at`). At 2026-12-28T23:34Z the rolling window was still active at 1% with reset `2026-12-29T00:16:15Z`; a T3 Code scheduled task was created for `2026-12-29T00:17:15Z` to run the live check and append the result here.
 
 ## Claude Code
 
@@ -96,6 +108,5 @@ The pre-release implementation review findings were fixed and released as [v0.1.
 
 ## Still unverified
 
-- A fresh `tt t` reporting `triggered` with `confirmed: true` in one process after the anchor-tolerance fix (waiting for the next idle window; observed `codex-work` reset `2026-12-28T19:04:28Z`).
-- OpenCode Go: an idle rolling-window usage payload (0% anchored semantics) and a full `tt t opencode` `triggered` + `confirmed: true` run after the active rolling window resets (`2026-12-28T19:06:57Z`).
+- OpenCode Go: an idle rolling-window usage payload (0% anchored semantics) and a full `tt t opencode` `triggered` + `confirmed: true` run after the rolling window resets (`2026-12-29T00:16:15Z`; scheduled T3 task at `00:17:15Z`).
 - Google Antigravity live verification is blocked until `agy login` is completed on the host (CLI 1.6.4 installed, not signed in).

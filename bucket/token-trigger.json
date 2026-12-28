@@ -1,0 +1,28 @@
+{
+    "version": "0.1.1",
+    "description": "Start subscription usage windows for AI coding agents when their current window is idle, with a minimal request and exact token report.",
+    "homepage": "https://github.com/leni8ec/token-trigger",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/leni8ec/token-trigger/releases/download/v0.1.1/token-trigger-v0.1.1-x86_64-pc-windows-msvc.zip",
+            "hash": "6c9cc035662fc71c0a40c1fdc300bae4afdbf5794c74746d5211bda63253d855",
+            "extract_dir": "token-trigger-v0.1.1-x86_64-pc-windows-msvc"
+        }
+    },
+    "bin": [
+        "token-trigger.exe",
+        "tt.exe"
+    ],
+    "checkver": {
+        "github": "https://github.com/leni8ec/token-trigger"
+    },
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/leni8ec/token-trigger/releases/download/v$version/token-trigger-v$version-x86_64-pc-windows-msvc.zip",
+                "extract_dir": "token-trigger-v$version-x86_64-pc-windows-msvc"
+            }
+        }
+    }
+}

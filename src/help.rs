@@ -212,7 +212,7 @@ See also:
   tt models set --help"#,
         ),
         ["trigger"] | ["t"] => s(
-            "Guard and trigger one or more enabled profiles.",
+            "Start a new usage window for one or more profiles when their current window is idle.",
             r#"Usage: tt t [PROFILE...] [--all] [--dry-run] [--timeout <SECONDS>]
        tt trigger [PROFILE...] [--all] [--dry-run] [--timeout <SECONDS>]
 
@@ -519,7 +519,7 @@ See also:
   tt profile add --help"#,
         ),
         ["purge"] => s(
-            "Remove all token-trigger program data.",
+            "Remove TokenTrigger's own data, leaving custom auth folders untouched.",
             r#"Usage: tt purge [--yes]
 
 Options:
@@ -527,10 +527,11 @@ Options:
 
 Rules:
   Removes the configuration file, the state directory (history, retry state, timers,
-  locks), the managed accounts directory (<data dir>/accounts with its auth folders)
-  and unregisters all TokenTrigger OS scheduled tasks.
-  Custom auth folders (--auth-dir or discovered folders such as ~/.codex, ~/.claude, OpenCode
-  data directories) are never touched. The executable itself is not removed.
+  locks), the managed accounts/<profile> folders created by `tt profile add`, and
+  unregisters all TokenTrigger OS scheduled tasks.
+  Custom auth folders referenced by profiles (--auth-dir or discovered folders such as
+  ~/.codex, ~/.claude or OpenCode data directories) are never touched, even if they
+  live under the accounts directory. The executable itself is not removed.
   Without --yes an interactive [y/N] confirmation is required; declining exits 2.
   --json requires --yes and reports what was removed.
 

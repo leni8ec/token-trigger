@@ -24,8 +24,9 @@ desktop.ini
 coverage/
 *.lcov
 
-# Rust
+# Rust / Cargo build output (.cargo/config.toml sets target-dir = "build")
 target/
+build/
 
 # Go
 *.exe
@@ -46,6 +47,3 @@ venv/
 .mypy_cache/
 .ruff_cache/
 *.egg-info/
-
-# Build output
-build/

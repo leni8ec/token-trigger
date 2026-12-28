@@ -18,7 +18,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked
       - run: cargo build --release --locked
@@ -36,8 +36,8 @@ jobs:
           mkdir -p "dist/${name}" release
           case "${RUNNER_OS}" in
             Windows)
-              cp target/release/token-trigger.exe "dist/${name}/"
-              cp target/release/tt.exe "dist/${name}/"
+              cp build/release/token-trigger.exe "dist/${name}/"
+              cp build/release/tt.exe "dist/${name}/"
               cp README.md "dist/${name}/"
               cp LICENSE "dist/${name}/"
               cp "docs/releases/v${version}.md" "dist/${name}/RELEASE_NOTES.md"
@@ -45,8 +45,8 @@ jobs:
               cp "dist/${name}.zip" "release/${name}.zip"
               ;;
             *)
-              cp target/release/token-trigger "dist/${name}/"
-              cp target/release/tt "dist/${name}/"
+              cp build/release/token-trigger "dist/${name}/"
+              cp build/release/tt "dist/${name}/"
               cp README.md "dist/${name}/"
               cp LICENSE "dist/${name}/"
               cp "docs/releases/v${version}.md" "dist/${name}/RELEASE_NOTES.md"
@@ -55,7 +55,7 @@ jobs:
               ;;
           esac
           ls -lh release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: package-${{ matrix.os }}
           path: release/*
@@ -67,8 +67,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/download-artifact@v8.0.2
         with:
           path: artifacts
           merge-multiple: true

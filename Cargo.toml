@@ -4,6 +4,8 @@ version = "0.1.1"
 edition = "2021"
 description = "Start subscription usage windows with a minimal request"
 license = "MIT"
+repository = "https://github.com/leni8ec/token-trigger"
+readme = "README.md"
 
 [[bin]]
 name = "token-trigger"
