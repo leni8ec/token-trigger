@@ -26,6 +26,8 @@ pub struct UsageSnapshot {
     pub limit_reached: bool,
     pub session: Option<UsageWindow>,
     pub weekly: Option<UsageWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monthly: Option<UsageWindow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scoped: Vec<ScopedWindow>,
 }

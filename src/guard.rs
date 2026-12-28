@@ -100,6 +100,7 @@ mod tests {
             limit_reached: limit,
             session,
             weekly,
+            monthly: None,
             scoped: vec![],
         }
     }

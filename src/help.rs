@@ -59,7 +59,8 @@ Arguments:
 Rules:
   This command is read-only and spends no quota.
   Only configured profiles are listed; tt does not scan the filesystem here.
-  Enabled profiles show PLAN, SESSION and WEEKLY usage; SESSION prints "none" when the plan has no rolling window.
+  Enabled profiles show PLAN, SESSION, WEEKLY and MONTHLY usage; SESSION prints "none" when the plan has no rolling window.
+  MONTHLY is "-" when the provider has no monthly window (OpenCode Go reports rolling, weekly and monthly windows).
   Disabled profiles are shown with state "disabled" and are never fetched.
   The default profile is marked with a leading *.
 
@@ -83,9 +84,11 @@ See also:
 Rules:
   Only this command looks for auth folders; no other command scans the filesystem.
   Candidate locations are bounded to provider environment variables (CODEX_HOME, CLAUDE_CONFIG_DIR),
-  the standard home folders (~/.codex, ~/.claude) and top-level home directories starting with
-  .codex or .claude that contain the expected auth files; .codex* folders are checked one child
-  level deep for T3-style account folders.
+  the standard home folders (~/.codex, ~/.claude), top-level home directories starting with
+  .codex or .claude that contain the expected auth files, and OpenCode data directories
+  ($XDG_DATA_HOME/opencode, ~/.local/share/opencode, %LOCALAPPDATA%/opencode,
+  %APPDATA%/opencode, ~/Library/Application Support/opencode) holding opencode.db or auth.json;
+  .codex* folders are checked one child level deep for T3-style account folders.
   Found folders that are not yet a profile are added as enabled profiles with deterministic names.
   Existing profiles (matched by auth_dir) are skipped and kept unchanged.
   The scan is idempotent, never reads credential contents, never deletes or disables profiles,
@@ -120,11 +123,14 @@ Options for `set`:
 Columns:
   PROVIDER, MODEL, EFFORT, FALLBACK, SOURCE, PROFILE OVERRIDES
   SOURCE is "built-in" or "user" (a provider override set with `tt models set`).
+  Built-in defaults: codex gpt-6-luna / none, claude haiku / low, opencode opencode-go/hy4-flash / -.
+  OpenCode has no effort flag; its EFFORT "-" is metadata and is never passed to the CLI.
 
 Resolution (first matching value wins, resolved per field):
   model  = profile --model  ->  provider override model  ->  built-in default model
   effort = profile --effort ->  provider override effort ->  lowest effort supported by the chosen model
   Effort fallback ladder when effort is not set anywhere: none -> minimal -> low -> provider minimum.
+  OpenCode Go has no effort flag: its built-in effort is `-` (metadata only) and is omitted from the trigger.
   Explicit profile values always win. `tt models reset` never changes profile-level values.
 
 Rules:
@@ -234,7 +240,8 @@ Guard (checked on a fresh usage read before any trigger):
 Trigger:
   Runs the official provider CLI in an empty temporary directory with its own auth directory,
   minimal prompt, lowest configured effort and no project rules, hooks, MCP or saved session.
-  Success requires proof of a completed billable turn (Codex: a turn.completed JSONL event).
+  Success requires proof of a completed billable turn (Codex: turn.completed JSONL event;
+  Claude Code: result event; OpenCode Go: step_finish JSONL event with token counters).
   The session window is then re-read within the confirmation budget.
 
 Model and effort:
@@ -393,11 +400,16 @@ Managed folder (no --auth-dir):
   --provider is required. TokenTrigger creates <platform data dir>/accounts/<name> (creating the
   directory if needed), stores its absolute path in the profile and prints the folder and the next
   step `tt auth login <name>`. No credential files are written by TokenTrigger.
+  OpenCode Go uses its own global data directory instead of a managed folder: `tt profile add NAME
+  --provider opencode` discovers the existing OpenCode data folder (opencode.db or auth.json) and
+  requires `opencode auth login` first if none is found.
 
 Custom folder (--auth-dir <PATH>):
   ~ is expanded to an absolute path. With an existing folder and no --provider, the provider is
-  detected from auth artifacts: auth.json -> codex; .credentials.json or .claude.json -> claude.
-  With an explicit --provider, a missing custom folder is created for a future `tt auth login`.
+  detected from auth artifacts: opencode.db or auth.json with opencode/opencode-go entries ->
+  opencode; auth.json -> codex (with a Codex tokens object); .credentials.json or .claude.json -> claude.
+  With an explicit --provider, a missing custom folder is created for a future `tt auth login`
+  (except OpenCode Go, whose data folder must already exist from `opencode auth login`).
   Unknown or unsupported providers exit 2.
 
 Model and effort (optional per profile):
@@ -491,6 +503,8 @@ Rules:
   or stores tokens.
   Codex: runs `CODEX_HOME=<auth_dir> codex login`.
   Claude Code: runs `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login`.
+  OpenCode Go: runs `opencode auth login`; credentials land in the OpenCode data directory
+  (opencode.db or auth.json) referenced by the profile.
   Usually preceded by `tt profile add work --provider codex`, which creates the managed
   accounts/work folder. Several accounts of one provider = several profiles with separate folders.
   The auth directory is passed through even if it does not exist yet for the native CLI to create.
@@ -514,8 +528,8 @@ Rules:
   Removes the configuration file, the state directory (history, retry state, timers,
   locks), the managed accounts directory (<data dir>/accounts with its auth folders)
   and unregisters all TokenTrigger OS scheduled tasks.
-  Custom auth folders (--auth-dir or discovered folders such as ~/.codex, ~/.claude)
-  are never touched. The executable itself is not removed.
+  Custom auth folders (--auth-dir or discovered folders such as ~/.codex, ~/.claude, OpenCode
+  data directories) are never touched. The executable itself is not removed.
   Without --yes an interactive [y/N] confirmation is required; declining exits 2.
   --json requires --yes and reports what was removed.
 

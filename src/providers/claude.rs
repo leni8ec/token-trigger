@@ -340,6 +340,7 @@ pub fn normalize_usage(value: &Value, now: DateTime<Utc>) -> AppResult<UsageSnap
         limit_reached,
         session,
         weekly,
+        monthly: None,
         scoped,
     })
 }

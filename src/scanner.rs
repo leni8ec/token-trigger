@@ -61,6 +61,7 @@ pub fn discover_candidates(
     env_codex: Option<&Path>,
     env_claude: Option<&Path>,
     is_macos: bool,
+    opencode_dirs: &[PathBuf],
 ) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = Vec::new();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
@@ -143,6 +144,12 @@ pub fn discover_candidates(
         }
     }
 
+    for dir in opencode_dirs {
+        if is_dir(dir) && crate::providers::opencode::has_store(dir) {
+            push("opencode", dir.clone());
+        }
+    }
+
     out.sort_by(|a, b| {
         a.provider
             .cmp(&b.provider)
@@ -216,6 +223,7 @@ pub fn scan_into(config: &mut Config, paths: &crate::paths::Paths) -> AppResult<
         env_codex.as_deref(),
         env_claude.as_deref(),
         cfg!(target_os = "macos"),
+        &crate::providers::opencode::candidate_data_dirs(),
     );
 
     let mut used: BTreeSet<String> = config.profiles.keys().cloned().collect();
@@ -286,7 +294,7 @@ mod tests {
         fs::create_dir_all(home.join("projects").join(".codex")).unwrap();
         fs::write(home.join("projects").join(".codex").join("auth.json"), "{}").unwrap();
 
-        let found = discover_candidates(home, None, None, false);
+        let found = discover_candidates(home, None, None, false, &[]);
         let names: Vec<String> = found
             .iter()
             .map(|c| c.auth_dir.display().to_string())
@@ -329,7 +337,7 @@ mod tests {
         };
         // discover_candidates is directly tested; scan_into reads real home, so emulate via config:
         let mut cfg = Config::default();
-        let cands = discover_candidates(home, None, None, false);
+        let cands = discover_candidates(home, None, None, false, &[]);
         assert_eq!(cands.len(), 1);
         // Exercise merge logic by inserting a profile manually matching candidate.
         let key_path = cands[0].auth_dir.clone();

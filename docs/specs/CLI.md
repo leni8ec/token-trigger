@@ -57,12 +57,15 @@ tt list [PROFILE...]
 Human output (illustrative values):
 
 ```text
-  PROFILE   PROVIDER  STATE     PLAN  SESSION                                    WEEKLY
-* work      codex     enabled   pro   active, 34% used, resets in 2h 05m        41% used, resets in 1d 2h
-  personal  codex     enabled   plus  idle (not started)                        12% used, resets in 3d 4h
-  old       codex     disabled  -     -                                         -
-  claude    claude    enabled   max   active, 18% used, resets in 4h 10m        60% used, resets in 2d 6h
+  PROFILE   PROVIDER  STATE     PLAN  SESSION                                    WEEKLY                            MONTHLY
+* work      codex     enabled   pro   active, 34% used, resets in 2h 05m        41% used, resets in 1d 2h        -
+  personal  codex     enabled   plus  idle (not started)                        12% used, resets in 3d 4h        -
+  old       codex     disabled  -     -                                         -                                 -
+  claude    claude    enabled   max   active, 18% used, resets in 4h 10m        60% used, resets in 2d 6h        -
+  opencode  opencode  enabled   -     active, 2% used, resets in 4h 24m         5% used, resets in 6d 9h        86% used
 ```
+
+The `MONTHLY` column shows the monthly window when the provider reports one (`-` otherwise); OpenCode Go reports rolling, weekly and monthly windows.
 
 JSON shape:
 
@@ -101,7 +104,7 @@ JSON shape:
 }
 ```
 
-Window fields: `kind` (`session`, `weekly`, `monthly`, or a provider-scoped name), `window_seconds`, `used_percent`, `resets_at` (RFC 3339 UTC or `null` when idle or unknown), `anchored`, `limit_reached`. A window the provider does not report for this account is `null` or omitted under `windows`; an idle five-hour window on Codex is present with `anchored: false` and `resets_at: null`. A profile that failed carries `"error":{"class":"...","message":"..."}` and `"windows":null`. A disabled profile carries `"enabled":false`, `"fetched_at":null`, `"limit_reached":null` and `"windows":null`. Additional provider-scoped windows, when present, appear under `windows.scoped` as an array of window objects with a `label`.
+Window fields: `kind` (`session`, `weekly`, `monthly`, or a provider-scoped name), `window_seconds`, `used_percent`, `resets_at` (RFC 3339 UTC or `null` when idle or unknown), `anchored`, `limit_reached`. A window the provider does not report for this account is `null` or omitted under `windows` (for example `monthly` is omitted for Codex and Claude); an idle five-hour window on Codex is present with `anchored: false` and `resets_at: null`. OpenCode Go reports `session` (rolling 5h), `weekly` and `monthly` (2592000 s). A profile that failed carries `"error":{"class":"...","message":"..."}` and `"windows":null`. A disabled profile carries `"enabled":false`, `"fetched_at":null`, `"limit_reached":null` and `"windows":null`. Additional provider-scoped windows, when present, appear under `windows.scoped` as an array of window objects with a `label`.
 
 ### `tt models`
 
@@ -123,11 +126,13 @@ Lists the trigger model defaults for every provider adapter present in the insta
 Model defaults: lightest model and lowest supported effort per provider.
 
 
-PROVIDER  MODEL      EFFORT  FALLBACK       SOURCE    PROFILE OVERRIDES
-codex     gpt-6-luna none    minimal, low   built-in  --model, --effort
+PROVIDER  MODEL                  EFFORT  FALLBACK       SOURCE    PROFILE OVERRIDES
+codex     gpt-6-luna             none    minimal, low   built-in  --model, --effort
+claude    haiku                  low     -              built-in  --model, --effort
+opencode  opencode-go/hy4-flash  -       -              built-in  --model, --effort
 ```
 
-`SOURCE` is `built-in` or `user`. Claude Code appears with `haiku`, effort `low`, fallback `-`; candidate providers appear only after implementation. No timer or trigger runs when listing. JSON shape: `{"providers":[{"provider":"codex","model":"gpt-6-luna","effort":"none","effort_fallback":["minimal","low"],"source":"built-in"}]}`.
+`SOURCE` is `built-in` or `user`. Claude Code appears with `haiku`, effort `low`, fallback `-`; OpenCode Go appears with `opencode-go/hy4-flash`, effort `-` (metadata only: the CLI has no effort flag and none is passed) and fallback `-`. Candidate providers appear only after implementation. No timer or trigger runs when listing. JSON shape: `{"providers":[{"provider":"codex","model":"gpt-6-luna","effort":"none","effort_fallback":["minimal","low"],"source":"built-in"}]}`.
 
 **Setting an override.** `tt models set <PROVIDER> --model <MODEL> --effort <LEVEL>` is the single setter for a provider: both `--model` and `--effort` are required, and the call replaces the whole override for that provider atomically. There is no partial update form. The override is stored in the configuration as:
 
@@ -147,7 +152,7 @@ The override applies to every profile of that provider that does not set its own
 tt scan
 ```
 
-Scans known candidate locations for existing logins and adds each new auth folder as an enabled profile in the configuration file. Candidate rules, naming and bounds are specified in [ARCHITECTURE.md](ARCHITECTURE.md#configuration-state-and-paths). Existing profiles whose `auth_dir` matches a found folder are skipped and left unchanged. `scan` never deletes, disables or edits existing profiles, never reads credential contents and never makes network calls. It creates the configuration file if it does not exist.
+Scans known candidate locations for existing logins and adds each new auth folder as an enabled profile in the configuration file. Candidate rules, naming and bounds are specified in [ARCHITECTURE.md](ARCHITECTURE.md#configuration-state-and-paths). Locations include Codex (`CODEX_HOME`, `~/.codex`, top-level `.codex*`), Claude Code (`CLAUDE_CONFIG_DIR`, `~/.claude`, top-level `.claude*`) and an OpenCode data folder containing `opencode.db` or `auth.json` (`$XDG_DATA_HOME/opencode`, `~/.local/share/opencode`, `%LOCALAPPDATA%/opencode`, `%APPDATA%/opencode`, `~/Library/Application Support/opencode`). Existing profiles whose `auth_dir` matches a found folder are skipped and left unchanged. `scan` never deletes, disables or edits existing profiles, never reads credential contents and never makes network calls. It creates the configuration file if it does not exist.
 
 Human output (illustrative):
 
@@ -276,7 +281,7 @@ Report field rules:
 | `tokens`                        | object or null  | Token counters; null unless proof with usage was parsed                               |
 | `cost_usd`                      | number or null  | Estimate only; null when unavailable                                                  |
 | `duration_ms`                   | integer or null | Wall time of the trigger process                                                      |
-| `evidence`                      | string or null  | Proof kind observed, for example `turn.completed`                                     |
+| `evidence`                      | string or null  | Proof kind observed, for example `turn.completed`, `result` or `step_finish`          |
 | `skip_reason`                   | string or null  | Guard reason when `result` is `skipped`                                               |
 | `command`                       | array or null   | Executable and arguments; never includes environment values or secrets                |
 | `window_before`, `window_after` | object or null  | Normalized session window before the trigger and after confirmation                   |
@@ -351,8 +356,8 @@ tt profile remove <NAME>
 ```
 
 - `add` has two modes and always stores an absolute `auth_dir` path in the configuration.
-  - **Managed folder (no `--auth-dir`).** `--provider` is required. TokenTrigger creates the profile folder `<platform data dir>/accounts/<name>` (see [ARCHITECTURE.md](ARCHITECTURE.md#configuration-state-and-paths)), creates the directory if needed, and stores its path. It prints the folder and the next step (`tt auth login <name>`). No credential file is written by TokenTrigger; the official CLI does that during login.
-  - **Custom folder (`--auth-dir <PATH>`).** Uses the given folder, expanding `~` to an absolute path. If the folder already contains provider auth artifacts and `--provider` is omitted, the provider is detected (`auth.json` → `codex`; `.credentials.json` or `.claude.json` → `claude`). With an explicit `--provider`, a missing folder is created for a future `tt auth login`. If the provider cannot be detected, or the adapter does not support auth directories, the command exits 2 with a clear message.
+  - **Managed folder (no `--auth-dir`).** `--provider` is required. TokenTrigger creates the profile folder `<platform data dir>/accounts/<name>` (see [ARCHITECTURE.md](ARCHITECTURE.md#configuration-state-and-paths)), creates the directory if needed, and stores its path. It prints the folder and the next step (`tt auth login <name>`). No credential file is written by TokenTrigger; the official CLI does that during login. **OpenCode Go exception:** it reuses its existing global data folder discovered from `$XDG_DATA_HOME/opencode` (or the platform app-data alternatives) containing `opencode.db` or `auth.json`; no `accounts/<name>` folder is created, and the command fails with a remedy (`opencode auth login` or `--auth-dir`) when no data folder is found.
+  - **Custom folder (`--auth-dir <PATH>`).** Uses the given folder, expanding `~` to an absolute path. If the folder already contains provider auth artifacts and `--provider` is omitted, the provider is detected (`opencode.db`, or `auth.json` with `opencode`/`opencode-go` entries → `opencode`; `auth.json` with a Codex `tokens` object → `codex`; `.credentials.json` or `.claude.json` → `claude`). With an explicit `--provider`, a missing folder is created for a future `tt auth login` (for OpenCode Go the data folder must already exist). If the provider cannot be detected, or the adapter does not support auth directories, the command exits 2 with a clear message.
   New profiles are enabled. Adding an existing name replaces that profile's settings after a clear message. Validation finishes before the file is written; writes are atomic.
 - `--model` and `--effort` are optional per-profile overrides. When omitted, `auto` means the provider's built-in default pair from [PROVIDERS.md](PROVIDERS.md#model-and-effort-defaults): the lightest model fixed in the release (`gpt-6-luna` for Codex, `haiku` for Claude Code) at the lowest supported reasoning level (`none` for Codex when accepted, `low` for Claude Code). Setting only `--model` uses the lowest effort supported for that model; setting only `--effort` keeps the default model. Defaults are updated with token-trigger releases; explicit profile values never change on update.
 - `list` prints columns `NAME`, `PROVIDER`, `STATE`, `MODEL` (default shown as `auto`), `EFFORT` (default `auto`) and `AUTH DIR` as the rightmost column; the default profile is marked with `*`. The `AUTH DIR` column always shows the full absolute path, never abbreviated with `~`:
@@ -374,7 +379,7 @@ Checks without billable requests: configuration, provider CLI found and version 
 
 ### `tt auth login`
 
-`tt auth login <PROFILE>` runs the provider's native login command attached to the current terminal with the profile's auth directory variable set: `CODEX_HOME=<auth_dir> codex login` for Codex, `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login` for Claude Code. It prints the command first. This is not TokenTrigger authentication: the official CLI performs the whole login and stores credentials in its own directory; TokenTrigger never asks for, prints or stores a token. Profiles whose provider has no native CLI login wrapper fail with exit 2. The command supports Codex and Claude Code profiles; TokenTrigger never implements its own login for either provider. Multiple accounts of one provider are simply several enabled profiles pointing at different auth directories: either a managed `accounts/<name>` folder created by `tt profile add <name> --provider <provider>`, or a custom folder. The credentials are created and stored by the official CLI in that persistent directory, never in a temporary folder. An unknown profile exits 2; the profile's auth directory is passed through even if it does not exist yet, in which case the official CLI creates it.
+`tt auth login <PROFILE>` runs the provider's native login command attached to the current terminal with the profile's auth directory variable set: `CODEX_HOME=<auth_dir> codex login` for Codex, `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login` for Claude Code, and `opencode auth login` for OpenCode Go (OpenCode stores credentials in its own data directory, the folder referenced by the profile). It prints the command first. This is not TokenTrigger authentication: the official CLI performs the whole login and stores credentials in its own directory; TokenTrigger never asks for, prints or stores a token. Profiles whose provider has no native CLI login wrapper fail with exit 2. The command supports Codex, Claude Code and OpenCode Go profiles; TokenTrigger never implements its own login for any provider. Multiple accounts of Codex/Claude are simply several enabled profiles pointing at different auth directories: either a managed `accounts/<name>` folder created by `tt profile add <name> --provider <provider>`, or a custom folder. The credentials are created and stored by the official CLI in that persistent directory, never in a temporary folder. An unknown profile exits 2; the Codex/Claude auth directory is passed through even if it does not exist yet, in which case the official CLI creates it.
 
 ### `tt purge`
 
@@ -466,7 +471,7 @@ Every command and subcommand has self-contained `--help` with `-h` as an alias (
 | `tt profile default --help`                             | Sets the default target for bare `tt t` and bare `tt s 100`; requires an existing enabled profile; without a name prints the current default; removing/disabling the default clears it                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `tt profile remove --help`                              | Removes configuration entry, stored timers and OS tasks; never touches the auth directory; clears default if it was the default                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `tt doctor --help`                                      | Non-billable checks (config, CLI, capability flags, auth readability, refresh, usage source, rolling window, native scheduler backend); disabled profiles skipped unless named; exit codes; suggests `tt scan` / `tt profile add` when empty                                                                                                                                                                                                                                                                                                                                                                             |
-| `tt auth login --help`                                  | Wrapper only, not TokenTrigger authentication; runs `CODEX_HOME=<auth_dir> codex login` or `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login`; official CLI stores credentials in the persistent profile folder; several accounts = several profiles; TokenTrigger never asks for or stores tokens; default managed folder comes from `tt profile add`                                                                                                                                                                                                                                                                     |
+| `tt auth login --help`                                  | Wrapper only, not TokenTrigger authentication; runs `CODEX_HOME=<auth_dir> codex login`, `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login`, or `opencode auth login`; official CLI stores credentials in the persistent profile folder or OpenCode data directory; several accounts = several profiles; TokenTrigger never asks for or stores tokens; default managed folder comes from `tt profile add`                                                                                                                                                                                                                                                                     |
 | `tt purge --help`                                       | Removes config, state, managed accounts and OS tasks; never touches custom auth folders or the executable; `--yes` skips confirmation; `--json` requires `--yes`; declining exits 2                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 Internal `tt s fire <ID>` is invoked by OS scheduled tasks and is intentionally hidden from general and command help; its contract stays in this document and in [ARCHITECTURE.md](ARCHITECTURE.md#scheduling).

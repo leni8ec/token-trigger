@@ -378,6 +378,7 @@ fn build_snapshot(
         limit_reached,
         session,
         weekly,
+        monthly: None,
         scoped: vec![],
     }
 }

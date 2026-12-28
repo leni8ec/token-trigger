@@ -17,7 +17,7 @@ This document defines what each provider adapter must read, check, run and repor
 | --------------------------- | ------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
 | OpenAI Codex                | Target, M1                      | `CODEX_HOME` (default `~/.codex`)                                 | Codex app-server `account/rateLimits/read`; fallback HTTP `chatgpt.com/backend-api/wham/usage` | `codex exec` headless, ephemeral, JSONL                                                                        | Session window where the plan has one; weekly                  |
 | Claude Code                 | Implemented (accepted)          | `CLAUDE_CONFIG_DIR` (default `~/.claude`); file-based credentials | HTTP `api.anthropic.com/api/oauth/usage`                                                       | Official Claude Code CLI only: headless print with `stream-json`                                               | Five-hour session and weekly on Pro/Max; Ultra has weekly only |
-| OpenCode Go                 | Candidate                       | OpenCode local auth storage                                       | HTTP `opencode.ai/zen/go/v1/usage` per community plugin                                        | To investigate                                                                                                 | Rolling 5h, weekly, monthly                                    |
+| OpenCode Go                 | Implemented                     | OpenCode data dir (`opencode.db` or `auth.json`); `OPENCODE_GO_API_KEY` env| HTTP `opencode.ai/zen/go/v1/usage`                                                             | `opencode run --standalone --format json --archived` (official CLI)                                           | Rolling 5h (`session`), weekly, monthly                        |
 | Google Antigravity (Gemini) | Candidate                       | Antigravity sign-in, managed by `agy`                             | Through `agy` CLI                                                                              | `agy` headless mode                                                                                            | 5h and weekly (Gemini pool and Claude/GPT pool)                |
 | Z.ai GLM Coding Plan        | Candidate                       | Provider-specific client login                                    | Community HUDs exist; endpoint to verify                                                       | To investigate                                                                                                 | 5h prompt window reported by community tools                   |
 | Cursor                      | Excluded                        | Cursor app                                                        | Billing-month usage                                                                            | Not applicable                                                                                                 | Fixed monthly cycle                                            |
@@ -32,7 +32,7 @@ The lightest model and the lowest reasoning level are fixed per provider in the 
 | ----------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | OpenAI Codex            | `gpt-6-luna`                                     | `none` (off), then `minimal`, then `low` if the model/CLI does not accept `none` | Model name from the initial project notes; exact availability and the `none` level are verified on codex-cli 0.180.0 in M1 and the constant is updated with a release if the provider changes it |
 | Claude Code             | `haiku` alias                                    | `low`                                                                            | The alias follows the current lightest Haiku automatically; Claude Code 2.1.358 exposes `--effort` values `low`, `medium`, `high`, `xhigh`, `max` and no off level, so `low` is the floor        |
-| OpenCode Go (candidate) | "Hy4 Flash" (proposed, exact model id to verify) | Lowest level the OpenCode CLI accepts for that model                             | Recorded from the owner's suggestion; confirmed during the provider spike before support                                                                                                         |
+| OpenCode Go             | `opencode-go/hy4-flash`                          | `-` (no effort flag)                                                             | "Hy4 Flash" resolved to the OpenCode CLI model id `opencode-go/hy4-flash` on opencode v2.6.7; the CLI has no reasoning-effort flag, so `-` is metadata only and is omitted from the trigger command |
 
 **Resolution.** Model and effort are resolved independently per field, first matching value wins:
 
@@ -47,7 +47,7 @@ The trigger report always records the model actually requested and the effort us
 
 Every adapter must provide the operations defined in [ARCHITECTURE.md](ARCHITECTURE.md#provider-adapter-contract). The following rules apply to all of them:
 
-- **Normalize by length.** Map provider windows to canonical kinds using reported duration: 5 hours (18,000 s) is `session`, 7 days (604,800 s) is `weekly`, monthly is `monthly`. Never rely on field order or the names `primary` / `secondary`.
+- **Normalize by length.** Map provider windows to canonical kinds using reported duration: 5 hours (18,000 s) is `session`, 7 days (604,800 s) is `weekly`, monthly (provider-reported monthly window, normalized as 30 days) is `monthly`. Never rely on field order or the names `primary` / `secondary`.
 - **Distinguish idle from active.** An idle window is present but not anchored. Only an anchored window blocks a trigger.
 - **Respect plan shape.** If there is no rolling session window, return `no_rolling_window`. Do not fall back to triggering for the weekly window.
 - **Prove success.** The adapter names the proof event and parses token counters only from it.
@@ -170,16 +170,64 @@ Token accounting for Claude:
 
 ---
 
+## OpenCode Go (implemented)
+
+### Auth
+
+- Data directory: `$XDG_DATA_HOME/opencode`, otherwise `~/.local/share/opencode`; on Windows also `%LOCALAPPDATA%/opencode` and `%APPDATA%/opencode`, on macOS `~/Library/Application Support/opencode`. `tt scan` adds a discovered folder containing `opencode.db` or `auth.json` as an `opencode` profile; `tt profile add NAME --provider opencode` reuses the discovered data folder (no managed `accounts/<name>` folder is created), and `--auth-dir <PATH>` points at an existing data folder.
+- Credentials are resolved in this order: `OPENCODE_GO_API_KEY` environment variable; the active `opencode-go` row then active `opencode` row in the SQLite credential table (`select value from credential where integration_id = ?1 and coalesce(active, 1) = 1 order by (active is 1) desc limit 1`); then the same keys in legacy `auth.json`. The database is read read-only (`rusqlite`, bundled SQLite). Older `auth.json` entries are arrays of accounts.
+- Provider entry values are either OAuth entries (`type: "oauth"`, using `access` unless a numeric `expires` is in the past) or API keys (`key`, `apiKey`, `access`, `token`). Credentials are read, never written or refreshed by TokenTrigger; OpenCode owns login and refresh.
+- Login delegation: `opencode auth login` (OpenCode stores the result in its own data directory).
+
+### Usage read
+
+`GET https://opencode.ai/zen/go/v1/usage` with `Authorization: Bearer <credential>` and `Accept: application/json`. Response observed live on 2026-12-28:
+
+```json
+{"usage":{
+  "rolling":{"status":"ok","percent":2,"resetsAt":"2026-12-28T19:06:57Z"},
+  "weekly":{"status":"ok","percent":5,"resetsAt":"2027-01-04T00:00:00Z"},
+  "monthly":{"status":"ok","percent":86,"resetsAt":"2027-01-16T13:43:09Z"}
+}}
+```
+
+- Normalization: `rolling` becomes `session` with 18,000 s, `weekly` becomes `weekly` with 604,800 s, and `monthly` becomes `monthly` with 2,592,000 s (30 days). At least one recognizable window is required; missing windows are omitted.
+- Anchoring: a window is anchored when `percent > 0` or a `resetsAt` timestamp is still in the future; a zero-percent window without a future reset is idle. Live observation confirmed the active case; an idle OpenCode payload has not been captured yet (the test window was active), so this is the one OpenCode rule waiting for an idle-window live check. `resetsAt` is exposed only for anchored windows.
+- `limit_reached` is true when any reported window reports 100% or more.
+- Candidate loop: a `401` credential is skipped and the next candidate is tried; `403` with `error.type == "EntitlementError"` marks an account without a Go subscription and tries the next candidate (all unentitled → `subscription_required`); other HTTP errors fail closed (`usage_http`, `rate_limited`, `network`).
+
+### Minimal trigger
+
+```text
+opencode run --standalone --model <model> --format json --title token-trigger --archived "<prompt>"
+```
+
+Rules and rationale:
+
+- `--standalone` uses a private server for the run; `--format json` emits JSONL events; `--archived` keeps the synthetic session out of session lists; `--title token-trigger` labels it. The run happens in a fresh empty temporary directory with the shared timeout.
+- Child environment is sanitized (`clear_env`): only standard system variables (`PATH`, `HOME`/`USERPROFILE`, `APPDATA`/`LOCALAPPDATA`, `TEMP`/`TMP`, locale/proxy/TLS variables), the user's XDG directories, `OPENCODE_CONFIG_CONTENT` and `OPENCODE_GO_API_KEY` are passed. When the profile's data folder is named `opencode`, `XDG_DATA_HOME` is set to its parent so the CLI uses the profile's data folder. The user's XDG/OpenCode configuration remains available; project configuration cannot load because the cwd is empty.
+- Model: resolved profile → provider override → built-in `opencode-go/hy4-flash`. No effort flag is passed (the CLI has none). Prompt: profile prompt or the adapter default `Reply with exactly: ok. Do not use any tools.` (an exploratory `"."` prompt caused tool calls and was rejected during verification).
+- Proof: a JSONL `step_finish` event (part type `step-finish`) carrying `tokens`. The reply is the text of the last `text` event. An `error` event or process failure fails the trigger.
+
+Token accounting (OpenCode reports cache separately from input):
+
+- `uncached_input = tokens.input + tokens.cache.write`
+- `cached_input = tokens.cache.read`
+- `input = uncached_input + cached_input`
+- `output = tokens.output + tokens.reasoning`
+- `total = input + output`
+
+Live trigger measurement on 2026-12-28 (opencode v2.6.7, model `opencode-go/hy4-flash`): reply `ok`, evidence `step_finish`, input 12,336 (cached 8,192, uncached 4,144), output 26 (including reasoning), total 12,362, duration ~9.5 s. The earlier manual probe reported input 11,032 (cached 1,280, uncached 9,752), output 3 + reasoning 68, cost 0. Cache hit rate varies per run; the report records actual numbers.
+
+### Confirmation
+
+After proof, re-read usage until the rolling session window is anchored (bounded budget, default 15 seconds). When the trigger runs while the rolling window is already active the guard skips the request; the live confirmation is pending the next idle rolling window.
+
+---
+
 ## Candidates
 
 Candidates are recorded so the adapter shape and roadmap account for them, not as implementation instructions yet. Each needs a research spike answering: can usage be read without billing, is there an anchored rolling window, can an official headless command start it, and how are tokens reported?
-
-### OpenCode Go
-
-- Windows: rolling 5-hour, weekly and monthly usage. Evidence: community sidebar plugin reading the official usage endpoint behind the OpenCode Console.
-- Usage read: `GET https://opencode.ai/zen/go/v1/usage`; authentication uses the credential OpenCode stores locally (a workspace/session credential in OpenCode's local storage, with legacy `auth.json` entries). The plugin documents multiple candidate credential locations, so the exact current source must be verified against the installed OpenCode version.
-- Trigger: likely an OpenCode headless run; whether the first request anchors the rolling 5h window and which minimal invocation works is unverified.
-- Why candidate: three windows including a rolling 5-hour window make it a strong fit if a scriptable minimal trigger exists.
 
 ### Google Antigravity (Gemini)
 

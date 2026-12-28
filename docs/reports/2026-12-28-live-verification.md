@@ -1,12 +1,12 @@
 # Live verification — 2026-12-28
 
-This report records live checks of `🎰 token-trigger` 0.1.0 (debug build) on the development machine and offline verification on WSL Ubuntu and macOS. It is evidence for M1/M2 acceptance in the [foundation plan](../initiatives/0001-foundation/PLAN.md); normative behavior stays in the specifications.
+This report records live checks of `🎰 token-trigger` 0.1.0 (debug build) on the development machine and offline verification on WSL Ubuntu and macOS. It is evidence for M1/M2/M3 acceptance in the [foundation plan](../initiatives/0001-foundation/PLAN.md); normative behavior stays in the specifications.
 
 ## Environment
 
 | Target       | Details                                                                                                                               |
 | ------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Windows host | Windows, `codex-cli` 0.180.0 (`.cmd` npm shim), Claude Code 2.1.358, Rust 1.101.0 (`x86_64-pc-windows-gnu`) with Scoop MinGW 16.2.0   |
+| Windows host | Windows, `codex-cli` 0.180.0 (`.cmd` npm shim), Claude Code 2.1.358, OpenCode CLI 2.6.7, Rust 1.101.0 (`x86_64-pc-windows-gnu`) with Scoop MinGW 16.2.0 |
 | WSL          | Ubuntu 26.04, Rust 1.101.0, systemd user manager available                                                                            |
 | macOS        | Remote `leni8ec@mac`, macOS 27.2.1 arm64, Rust stable 1.101.0 installed with rustup (pre-existing 1.86 was below the dependency MSRV) |
 
@@ -47,6 +47,16 @@ This matches the order of magnitude of the initial measurement (about 11.8k inpu
 - 75 seconds later the OS task fired by itself: `schedules.json` was empty again (the `once` timer was removed) and `history.jsonl` received a new `skipped / window_active` report at `01:34:42Z`.
 - `tt s remove` and `tt purge --yes` also removed their OS tasks; `schtasks /Query /TN token-trigger-1` reported the task absent afterwards.
 
+## OpenCode Go (M3)
+
+Verified on Windows on 2026-12-28 with OpenCode CLI 2.6.7 and its data folder `C:\Environment\data\opencode` (SQLite `opencode.db`).
+
+- **Discovery and models:** `tt scan --json` found the OpenCode data folder and added profile `opencode` (`C:\Environment\data\opencode`). `tt models` shows `opencode  opencode-go/hy4-flash  -  -  built-in  --model, --effort`; the CLI has no effort flag, so `-` is metadata and no effort is passed to the trigger.
+- **Usage read:** `tt list opencode` showed SESSION `active, 2% used, resets in 4h 24m`, WEEKLY `5% used, resets in 6d 9h`, MONTHLY `86% used`. `--json` returned `windows.session` (kind `session`, 18,000 s, anchored), `windows.weekly` (604,800 s) and `windows.monthly` (2,592,000 s, 86%). `tt doctor opencode` reported CLI `opencode v2.6.7`, auth, usage and Windows Task Scheduler all OK.
+- **Guard:** `tt t opencode --dry-run --json` returned `skipped` with `skip_reason: "window_active"` and exit 3; no billable request was sent.
+- **Trigger path:** because the rolling window was already active (2%, resets `2026-12-28T19:06:57Z`) at check time, the guard skipped the normal `tt t opencode` run. The adapter trigger path (`prepare_trigger` + `execute_trigger`, same arguments and sanitized child environment) was exercised live directly through a temporary probe binary calling those same library functions: exit 0, JSONL `step_start` → `text` `"ok"` → `step_finish` (`reason: "stop"`), report reply `ok`, evidence `step_finish`, tokens input **12,336** (cached **8,192**, uncached **4,144**), output **26** (including reasoning), total **12,362**, duration ~9.5 s. An earlier direct `opencode run` probe with a Node script under the same reduced environment produced the same event shape (input 11,032, cached 1,280, uncached 9,752, output 3 + reasoning 68). A bare `.` prompt caused tool calls; the adapter default prompt `Reply with exactly: ok. Do not use any tools.` returned `ok` cleanly.
+- **Pending:** a full `tt t opencode` reporting `triggered` with `confirmed: true` on an idle rolling window, and an idle-window usage payload to confirm the anchored rule (`percent == 0` with no future `resets_at`). The rolling window resets at `2026-12-28T19:06:57Z`.
+
 ## Claude Code
 
 Claude Code support (usage read, auth wrapper, headless trigger, token accounting, `models` row) is implemented and covered by offline fixtures. By owner decision on 2026-12-28 it is accepted as working; live subscription verification is not a release gate.
@@ -55,11 +65,13 @@ Claude Code support (usage read, auth wrapper, headless trigger, token accountin
 
 | Target            | Result                                                                                                                                                                                                                                                                                                                                                                  |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Windows           | `cargo test`: 32 passed. `cargo build` produced `token-trigger.exe` and `tt.exe` shim. A real 1-minute timer fired via Task Scheduler by itself and removed itself.                                                                                                                                                                                                     |
-| WSL Ubuntu        | `cargo test`: 32 passed; `cargo build`; `tt models` shows codex and claude; `profile add`; `schedule add` registered a systemd user timer, `remove` unregistered it; a real 1-minute timer fired by itself through the systemd user timer, invoked `s fire <id>`, wrote a report to `history.jsonl` and removed the timer; `purge --yes` cleaned config/state/accounts. |
-| macOS arm64 (ssh) | `cargo +stable test`: 32 passed; `cargo build`; `models`; `profile add`; `scan` found the user's `.claude` folder; `schedule add` registered a launchd LaunchAgent; a real 1-minute timer fired through launchd and wrote a report to `history.jsonl`; `purge --yes` cleaned up.                                                                                        |
+| Windows           | `cargo test`: 37 passed (M3, after adding the OpenCode adapter and bundled SQLite). `cargo build --release` produced `token-trigger.exe` 11,390,021 bytes (11.39 MB / 10.86 MiB) and `tt.exe` 1,246,748 bytes (1.25 MB / 1.19 MiB); before M3 (no bundled SQLite) `token-trigger.exe` was 8,817,230 bytes (8.82 MB / 8.41 MiB). A real 1-minute timer fired via Task Scheduler by itself and removed itself. |
+| WSL Ubuntu        | M3 re-run: `cargo test` after adding `rusqlite` (bundled): 37 passed. Earlier M1/M2 checks: `cargo build`; `tt models` shows codex and claude; `profile add`; `schedule add` registered a systemd user timer, `remove` unregistered it; a real 1-minute timer fired by itself through the systemd user timer, invoked `s fire <id>`, wrote a report to `history.jsonl` and removed the timer; `purge --yes` cleaned config/state/accounts. |
+| macOS arm64 (ssh) | M1/M2: `cargo +stable test`: 32 passed; `cargo build`; `models`; `profile add`; `scan` found the user's `.claude` folder; `schedule add` registered a launchd LaunchAgent; a real 1-minute timer fired through launchd and wrote a report to `history.jsonl`; `purge --yes` cleaned up. The M3 suite (37 tests, bundled SQLite) was not re-run on macOS in this session because the SSH host was unreachable; the newly added code is platform-independent and WSL/Windows compiled the same bundled SQLite. |
 
 ## Still unverified
 
 - A fresh `tt t` reporting `triggered` with `confirmed: true` in one process after the anchor-tolerance fix (waiting for the next idle window).
+- OpenCode Go: an idle rolling-window usage payload (0% anchored semantics) and a full `tt t opencode` `triggered` + `confirmed: true` run after the active rolling window resets.
+- macOS re-run of the M3 suite (`rusqlite` bundled build); SSH host was unreachable during this session.
 - Release packaging and CI execution on GitHub (the workflow and build instructions are prepared).

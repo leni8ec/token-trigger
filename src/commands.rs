@@ -3,7 +3,7 @@ use crate::error::{AppError, AppResult, EXIT_FAILURE, EXIT_OK};
 use crate::guard::{evaluate, Eligibility};
 use crate::paths::{absolute_string, ensure_dir, expand_path, Paths};
 use crate::providers::{all_meta, find_meta, resolve_model, ProviderMeta};
-use crate::providers::{claude, codex};
+use crate::providers::{claude, codex, opencode};
 use crate::report::{
     render_summary, render_trigger_human, ReportError, ReportSummary, TriggerReport,
 };
@@ -19,7 +19,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -145,6 +145,7 @@ pub fn read_profile_usage(profile: &Profile) -> AppResult<UsageSnapshot> {
     match meta.id {
         "codex" => codex::read_usage(Path::new(&profile.auth_dir), profile.cli_path.as_deref()),
         "claude" => claude::read_usage(Path::new(&profile.auth_dir)),
+        "opencode" => opencode::read_usage(Path::new(&profile.auth_dir)),
         _ => Err(AppError::usage(format!(
             "provider '{}' is not supported by this build",
             meta.id
@@ -239,6 +240,7 @@ pub fn run_trigger_for_profile(
             codex::prepare_trigger(name, profile, config, meta, help.as_deref())
         }
         "claude" => claude::prepare_trigger(profile, config),
+        "opencode" => opencode::prepare_trigger(profile, config),
         _ => Err(AppError::usage(format!(
             "provider '{}' is not supported by this build",
             meta.id
@@ -268,10 +270,10 @@ pub fn run_trigger_for_profile(
         return r;
     }
 
-    let result = if provider == "claude" {
-        claude::execute_trigger(&plan)
-    } else {
-        codex::execute_trigger(&plan)
+    let result = match provider.as_str() {
+        "claude" => claude::execute_trigger(&plan),
+        "opencode" => opencode::execute_trigger(&plan),
+        _ => codex::execute_trigger(&plan),
     };
     let _ = fs::remove_dir_all(&plan.cwd);
     let (evidence, duration_ms) = match result {
@@ -423,6 +425,7 @@ pub fn cmd_list(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
         });
         let mut session_cell = "-".to_string();
         let mut weekly_cell = "-".to_string();
+        let mut monthly_cell = "-".to_string();
         let mut plan_cell = "-".to_string();
         let mut state_cell = "disabled".to_string();
         if row.profile.enabled {
@@ -432,12 +435,21 @@ pub fn cmd_list(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
                     plan_cell = snap.plan.clone().unwrap_or_else(|| "-".into());
                     session_cell = format_window_cell(snap.session.as_ref());
                     weekly_cell = format_window_cell(snap.weekly.as_ref());
+                    if let Some(m) = &snap.monthly {
+                        monthly_cell = format!("{:.0}% used", m.used_percent);
+                    }
                     let mut windows = serde_json::Map::new();
                     if let Some(s) = &snap.session {
                         windows.insert("session".into(), serde_json::to_value(s)?);
                     }
                     if let Some(w) = &snap.weekly {
                         windows.insert("weekly".into(), serde_json::to_value(w)?);
+                    }
+                    if let Some(m) = &snap.monthly {
+                        windows.insert("monthly".into(), serde_json::to_value(m)?);
+                    }
+                    if !snap.scoped.is_empty() {
+                        windows.insert("scoped".into(), serde_json::to_value(&snap.scoped)?);
                     }
                     obj["plan"] = json!(snap.plan);
                     obj["fetched_at"] = json!(snap.fetched_at.to_rfc3339());
@@ -453,6 +465,7 @@ pub fn cmd_list(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
                     }
                     session_cell = "error".into();
                     weekly_cell = "-".into();
+                    monthly_cell = "-".into();
                 }
             }
         }
@@ -464,6 +477,7 @@ pub fn cmd_list(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
             plan_cell,
             session_cell,
             weekly_cell,
+            monthly_cell,
         ]);
     }
 
@@ -474,7 +488,9 @@ pub fn cmd_list(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
         }));
     } else {
         let body = table_unicode(
-            &["PROFILE", "PROVIDER", "STATE", "PLAN", "SESSION", "WEEKLY"],
+            &[
+                "PROFILE", "PROVIDER", "STATE", "PLAN", "SESSION", "WEEKLY", "MONTHLY",
+            ],
             &human_rows,
         );
         titled_screen("Profiles and usage windows", body.trim_end());
@@ -772,8 +788,28 @@ pub struct ProfileAddArgs {
 }
 
 fn detect_provider_from_dir(dir: &Path) -> Option<&'static str> {
+    if dir.join("opencode.db").is_file() {
+        return Some("opencode");
+    }
     if dir.join("auth.json").is_file() {
-        return Some("codex");
+        let opencode_auth = std::fs::read_to_string(dir.join("auth.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .map(|v| v.get("opencode-go").is_some() || v.get("opencode").is_some())
+            .unwrap_or(false);
+        if opencode_auth {
+            return Some("opencode");
+        }
+        // Codex auth.json carries a "tokens" object; anything else here is not Codex.
+        let codex_auth = std::fs::read_to_string(dir.join("auth.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .map(|v| v.get("tokens").is_some())
+            .unwrap_or(false);
+        if codex_auth {
+            return Some("codex");
+        }
+        return None;
     }
     if dir.join(".credentials.json").is_file() || dir.join(".claude.json").is_file() {
         return Some("claude");
@@ -808,9 +844,18 @@ pub fn cmd_profile_add(ctx: &Ctx, args: ProfileAddArgs) -> AppResult<i32> {
                     meta.id
                 )));
             }
-            let dir = ctx.paths.accounts_dir().join(&args.name);
-            ensure_dir(&dir)?;
-            (meta.id.to_string(), absolute_string(&dir))
+            if meta.id == "opencode" {
+                let dir = opencode::default_data_dir().ok_or_else(|| {
+                    AppError::usage(
+                        "OpenCode Go data folder with opencode.db/auth.json was not found; pass --auth-dir <opencode data dir> or run `opencode auth login` first",
+                    )
+                })?;
+                (meta.id.to_string(), absolute_string(&dir))
+            } else {
+                let dir = ctx.paths.accounts_dir().join(&args.name);
+                ensure_dir(&dir)?;
+                (meta.id.to_string(), absolute_string(&dir))
+            }
         }
         Some(raw) => {
             let dir = expand_path(raw);
@@ -854,6 +899,12 @@ pub fn cmd_profile_add(ctx: &Ctx, args: ProfileAddArgs) -> AppResult<i32> {
                 )));
             }
             if !dir.exists() {
+                if meta.id == "opencode" {
+                    return Err(AppError::usage(format!(
+                        "OpenCode Go data folder {} does not exist; run `opencode auth login` first",
+                        dir.display()
+                    )));
+                }
                 if args.provider.is_none() {
                     return Err(AppError::usage(format!(
                         "auth folder {} does not exist; pass --provider to create it for tt auth login",
@@ -861,6 +912,12 @@ pub fn cmd_profile_add(ctx: &Ctx, args: ProfileAddArgs) -> AppResult<i32> {
                     )));
                 }
                 ensure_dir(&dir)?;
+            }
+            if meta.id == "opencode" && !opencode::has_store(&dir) {
+                return Err(AppError::usage(format!(
+                    "{} is not an OpenCode data folder (no opencode.db or auth.json); run `opencode auth login` or point --auth-dir at the data directory",
+                    dir.display()
+                )));
             }
             (meta.id.to_string(), absolute_string(&dir))
         }
@@ -1033,6 +1090,40 @@ pub fn cmd_auth_login(ctx: &Ctx, profile_name: &str) -> AppResult<i32> {
             meta.id
         )));
     }
+    if meta.id == "opencode" {
+        let program = profile
+            .cli_path
+            .clone()
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| "opencode".to_string());
+        if !ctx.json {
+            println!("Running: {program} auth login");
+        }
+        let mut spec = RunSpec::new(program.clone());
+        spec.args = vec!["auth".into(), "login".into()];
+        let auth_path = PathBuf::from(&profile.auth_dir);
+        if auth_path.file_name().and_then(|n| n.to_str()) == Some("opencode") {
+            if let Some(parent) = auth_path.parent() {
+                spec.env
+                    .push(("XDG_DATA_HOME".into(), parent.to_string_lossy().to_string()));
+            }
+        }
+        spec.timeout = Duration::from_secs(3600);
+        spec.inherit_stdio = true;
+        let out = run(&spec)?;
+        if !out.success {
+            return Err(AppError::runtime(
+                "auth_login_failed",
+                format!("{program} auth login exited with a non-zero status"),
+            ));
+        }
+        if ctx.json {
+            ctx.print_json(
+                &json!({"profile": profile_name, "provider": "opencode", "logged_in": true}),
+            );
+        }
+        return Ok(EXIT_OK);
+    }
     let (env_name, env_value, default_program, login_args): (&str, String, &str, Vec<&str>) =
         match meta.id {
             "codex" => (
@@ -1140,11 +1231,12 @@ pub fn cmd_doctor(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
             );
         } else {
             let program = profile.cli_path.clone().unwrap_or_else(|| {
-                if profile.provider == "claude" {
-                    "claude".to_string()
-                } else {
-                    "codex".to_string()
+                match profile.provider.as_str() {
+                    "claude" => "claude",
+                    "opencode" => "opencode",
+                    _ => "codex",
                 }
+                .to_string()
             });
             let mut spec = RunSpec::new(program.clone());
             spec.args = vec!["--version".into()];
@@ -1175,10 +1267,10 @@ pub fn cmd_doctor(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
                 Err(e) => push("cli", "fail", &e.message, &mut checks, &mut lines),
             }
 
-            let auth_check = if profile.provider == "claude" {
-                claude::check_auth(Path::new(&profile.auth_dir))
-            } else {
-                codex::check_auth(Path::new(&profile.auth_dir))
+            let auth_check = match profile.provider.as_str() {
+                "claude" => claude::check_auth(Path::new(&profile.auth_dir)),
+                "opencode" => opencode::check_auth(Path::new(&profile.auth_dir)),
+                _ => codex::check_auth(Path::new(&profile.auth_dir)),
             };
             match auth_check {
                 Ok(()) => push(
