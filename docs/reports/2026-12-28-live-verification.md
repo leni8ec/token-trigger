@@ -69,8 +69,21 @@ Claude Code support (usage read, auth wrapper, headless trigger, token accountin
 | WSL Ubuntu        | M3 re-run: `cargo test` after adding `rusqlite` (bundled): 37 passed. Earlier M1/M2 checks: `cargo build`; `tt models` shows codex and claude; `profile add`; `schedule add` registered a systemd user timer, `remove` unregistered it; a real 1-minute timer fired by itself through the systemd user timer, invoked `s fire <id>`, wrote a report to `history.jsonl` and removed the timer; `purge --yes` cleaned config/state/accounts. |
 | macOS arm64 (ssh) | M3 re-run on 2026-12-28: `cargo +stable test --locked` in a fresh clone of the GitHub repo: 37 passed (including bundled SQLite), host `aarch64-apple-darwin`, macOS 27.2.1. Earlier M1/M2 checks: `cargo build`; `models`; `profile add`; `scan` found the user's `.claude` folder; `schedule add` registered a launchd LaunchAgent; a real 1-minute timer fired through launchd and wrote a report to `history.jsonl`; `purge --yes` cleaned up. |
 
+## Stage 3 release and CI verification
+
+- Repository: <https://github.com/leni8ec/token-trigger> (public), tag `v0.1.0`.
+- CI/release workflow run <https://github.com/leni8ec/token-trigger/actions/runs/52332991635> succeeded on `v0.1.0`: `cargo test --locked` and `cargo build --release --locked` passed on `ubuntu-latest`, `windows-latest` and `macos-15`; the publish job created the release and uploaded assets. An earlier CI matrix run on the same code (`52327155660`, commit `73419a7`) was also green on Ubuntu, Windows and macOS.
+- Release <https://github.com/leni8ec/token-trigger/releases/tag/v0.1.0> published 2026-12-28T16:13:57Z with:
+  - `token-trigger-v0.1.0-x86_64-pc-windows-msvc.zip` — 2,823,428 bytes; SHA-256 `12ff8faa2f48d34610bf3ae7672fbd2f7991ca75a6ac3c75670690870b2b78e4`
+  - `token-trigger-v0.1.0-x86_64-unknown-linux-gnu.tar.gz` — 3,513,672 bytes; SHA-256 `482d9275b394f0409deca07462b9c8c69b129e7572c2dbc939260c2827ff64b4`
+  - `token-trigger-v0.1.0-aarch64-apple-darwin.tar.gz` — 3,118,415 bytes; SHA-256 `47d7d0ec668ddf6660852f5630cff758dcdacff482bbdbc86604b3273bac9178`
+  - `SHA256SUMS` — 354 bytes.
+- Downloaded all four assets and verified them with `sha256sum -c SHA256SUMS` in WSL: all three archives `OK`. Each archive contains `token-trigger` (or `.exe`), `tt` shim, `README.md` and `RELEASE_NOTES.md`.
+- Release notes: [docs/releases/v0.1.0.md](../releases/v0.1.0.md); install/checksum steps are in the README; v1 migration policy is in ARCHITECTURE (no migration needed for the first release).
+- `macos-latest` GitHub runner queue twice timed out after 15 minutes without assigning a runner; `macos-15` (arm64) completed the macOS build and tests.
+
 ## Still unverified
 
-- A fresh `tt t` reporting `triggered` with `confirmed: true` in one process after the anchor-tolerance fix (waiting for the next idle window).
-- OpenCode Go: an idle rolling-window usage payload (0% anchored semantics) and a full `tt t opencode` `triggered` + `confirmed: true` run after the active rolling window resets.
-- Release packaging and CI execution on GitHub (workflow and release artifacts are being finalized).
+- A fresh `tt t` reporting `triggered` with `confirmed: true` in one process after the anchor-tolerance fix (waiting for the next idle window; observed `codex-work` reset `2026-12-28T19:04:28Z`).
+- OpenCode Go: an idle rolling-window usage payload (0% anchored semantics) and a full `tt t opencode` `triggered` + `confirmed: true` run after the active rolling window resets (`2026-12-28T19:06:57Z`).
+- Google Antigravity live verification is blocked until `agy login` is completed on the host (CLI 1.6.4 installed, not signed in).
