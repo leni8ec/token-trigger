@@ -126,9 +126,10 @@ The pre-release implementation review findings were fixed and released as [v0.1.
   - `SHA256SUMS` — 454 bytes; downloaded `.deb` hash matched SHA256SUMS.
 - Scoop manifest updated automatically by the workflow: commit `637ed03` (`chore(release): update Scoop manifest for v0.2.0 [skip ci]`), URL/hash/extract_dir match the release.
 - crates.io package `token-trigger` version `0.2.0` published 2026-12-29T12:04:21Z via `CARGO_REGISTRY_TOKEN`; sparse index entry present.
-- Open follow-up: configure crates.io Trusted Publishing (`leni8ec` / `token-trigger` / workflow `release.yml`), then delete the `CARGO_REGISTRY_TOKEN` GitHub secret.
+- Follow-up resolved 2026-12-29: owner configured crates.io Trusted Publishing (`leni8ec` / `token-trigger` / workflow `release.yml`) and deleted the `CARGO_REGISTRY_TOKEN` GitHub secret; `gh secret list` reports no secrets. OIDC publication will be confirmed on the next approved tag. See the [Stage 4 closure report](2026-12-29-stage4-closure.md).
 
 ## Still unverified
 
-- OpenCode Go: a clean idle rolling-window usage payload (the sliding full-length reset placeholder is now recognized as idle) and a full `tt t opencode` `triggered` + `confirmed: true` run. Retry timers at +1/+5/+10/+20/+30/+60s after the next reset test the fix; parallel agents may anchor the window between attempts.
-- Google Antigravity live verification is blocked until `agy login` is completed on the host (CLI 1.6.4 installed, not signed in).
+- OpenCode Go: a clean idle rolling-window usage payload (the sliding full-length reset placeholder is now recognized as idle) and a full `tt t opencode` `triggered` + `confirmed: true` run. The retry OS tasks `token-trigger-idle-check-01..06` and cleanup are registered in Windows Task Scheduler (outside `schedules.json`, so not visible in `tt s`) for 18:19:56–18:20:55 local and cleanup 18:21:25 local on 2026-12-29; at 16:38 local they were Ready with last result 267011 (not yet run). Check `.cache/m3-live/idle-check-*.log` after 18:21 local. Parallel agents may anchor the window between attempts.
+- Google Antigravity live verification is blocked until VPN + `agy login` on the host (CLI 1.6.5 installed, not signed in). The adapter is now implemented as Experimental, offline verified only; see the [Stage 4 closure report](2026-12-29-stage4-closure.md).
+- Z.ai GLM Coding Plan live verification awaits a Z.ai API key in the Experimental profile's `api_key` file; ZCode is installed and registered, but its credentials are encrypted (`enc:v2`) and its CLI has no usage command. See the [Stage 4 closure report](2026-12-29-stage4-closure.md).
