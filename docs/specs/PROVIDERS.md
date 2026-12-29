@@ -115,7 +115,7 @@ Token accounting:
 - `output = usage.output_tokens`
 - `total = input + output`
 
-Expected cost: with `gpt-6-luna` at effort `none`, a trigger spends roughly 11,000-12,000 input tokens, usually mostly cached, plus about 10 output tokens. Most of the input is server-side system prompt and built-in tool schemas added for ChatGPT-authenticated requests and cannot be removed by client flags. If saved memories are not disabled, Codex can inject tens of thousands of additional tokens into the prompt (observed 36,914 input tokens with 128 output when `--no-read-memories` was missing). Treat these numbers as an order of magnitude; the report records the actual values every time.
+Expected cost: with `gpt-6-luna` at effort `none`, a trigger spends roughly 11,000-12,000 input tokens, usually mostly cached, plus about 10 output tokens. Most of the input is server-side system prompt and built-in tool schemas added for ChatGPT-authenticated requests and cannot be removed by client flags. If saved memories are not disabled, Codex can inject tens of thousands of additional tokens into the prompt (observed 36,914 input tokens with 128 output when `--no-read-memories` was missing; 11,868 input with 20 output after adding `--no-read-memories`). Treat these numbers as an order of magnitude; the report records the actual values every time.
 
 ### Confirmation
 
