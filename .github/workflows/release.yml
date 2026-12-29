@@ -91,10 +91,17 @@ jobs:
         run: |
           set -euo pipefail
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-          gh release create "${GITHUB_REF_NAME}" artifacts/* \
-            --title "token-trigger ${GITHUB_REF_NAME}" \
-            --notes-file "docs/releases/v${version}.md" \
-            --verify-tag
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" artifacts/* --clobber
+            gh release edit "${GITHUB_REF_NAME}" \
+              --title "token-trigger ${GITHUB_REF_NAME}" \
+              --notes-file "docs/releases/v${version}.md"
+          else
+            gh release create "${GITHUB_REF_NAME}" artifacts/* \
+              --title "token-trigger ${GITHUB_REF_NAME}" \
+              --notes-file "docs/releases/v${version}.md" \
+              --verify-tag
+          fi
       - name: Update Scoop manifest
         shell: bash
         run: |
@@ -114,6 +121,7 @@ jobs:
           git add bucket/token-trigger.json
           git commit -m "chore(release): update Scoop manifest for v${version} [skip ci]"
           git push origin main
+
   publish-crates:
     needs: publish
     runs-on: ubuntu-latest
@@ -123,8 +131,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
+      - name: Check whether version is already published
+        id: published
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          if curl -fsSL "https://index.crates.io/to/ke/token-trigger" 2>/dev/null | grep -Fq "\"vers\":\"${version}\""; then
+            echo "published=true" >> "${GITHUB_OUTPUT}"
+            echo "token-trigger ${version} is already published; skipping crates.io publish"
+          else
+            echo "published=false" >> "${GITHUB_OUTPUT}"
+          fi
       - name: Check for crates.io API token
         id: token
+        if: steps.published.outputs.published != 'true'
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
@@ -136,10 +156,10 @@ jobs:
           fi
       - name: Authenticate with crates.io Trusted Publishing
         id: auth
-        if: steps.token.outputs.available == 'false'
-        continue-on-error: true
+        if: steps.published.outputs.published != 'true' && steps.token.outputs.available == 'false'
         uses: rust-lang/crates-io-auth-action@v1
       - name: Publish to crates.io
+        if: steps.published.outputs.published != 'true'
         env:
           SECRET_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           TRUSTED_TOKEN: ${{ steps.auth.outputs.token }}
@@ -147,7 +167,7 @@ jobs:
           set -euo pipefail
           token="${SECRET_TOKEN:-${TRUSTED_TOKEN}}"
           if [ -z "${token}" ]; then
-            echo "::notice::No crates.io API token and no Trusted Publishing configured; skipping crates.io publish"
-            exit 0
+            echo "::error::No crates.io credentials: set CARGO_REGISTRY_TOKEN or configure Trusted Publishing for this workflow"
+            exit 1
           fi
           CARGO_REGISTRY_TOKEN="${token}" cargo publish --locked

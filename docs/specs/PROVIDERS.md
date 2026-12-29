@@ -7,6 +7,7 @@ This document defines what each provider adapter must read, check, run and repor
 | Status       | Meaning                                                                                       |
 | ------------ | --------------------------------------------------------------------------------------------- |
 | Supported    | Implemented and exposed as a trigger target                                                   |
+| In verification | Implemented and exposed, but live acceptance evidence is still incomplete (for example idle-window confirmation) |
 | Candidate    | Plausible fit, mechanism not yet verified; not exposed as a trigger target                    |
 | Experimental | Implemented behind an explicit per-profile opt-in because it relies on undocumented behavior  |
 | Excluded     | Does not benefit from a first-request trigger (fixed reset period, not anchored by a request) |
@@ -17,7 +18,7 @@ This document defines what each provider adapter must read, check, run and repor
 | --------------------------- | ------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
 | OpenAI Codex                | Supported                       | `CODEX_HOME` (default `~/.codex`)                                 | Codex app-server `account/rateLimits/read`; fallback HTTP `chatgpt.com/backend-api/wham/usage` | `codex exec` headless, ephemeral, JSONL                                                                        | Session window where the plan has one; weekly                  |
 | Claude Code                 | Supported                       | `CLAUDE_CONFIG_DIR` (default `~/.claude`); file-based credentials | HTTP `api.anthropic.com/api/oauth/usage`                                                       | Official Claude Code CLI only: headless print with `stream-json`                                               | Five-hour session and weekly on Pro/Max; Ultra has weekly only |
-| OpenCode Go                 | Supported                       | OpenCode data dir named `opencode` (`opencode.db` or `auth.json`) | HTTP `opencode.ai/zen/go/v1/usage`                                                             | `opencode run --standalone --format json --archived` (official CLI)                                           | Rolling 5h (`session`), weekly, monthly                        |
+| OpenCode Go                 | In verification                 | OpenCode data dir named `opencode` (`opencode.db` or `auth.json`) | HTTP `opencode.ai/zen/go/v1/usage`                                                             | `opencode run --standalone --format json --archived` (official CLI)                                           | Rolling 5h (`session`), weekly, monthly                        |
 | Google Antigravity (Gemini) | Candidate                       | Antigravity sign-in, managed by `agy`                             | Through `agy` CLI                                                                              | `agy` headless mode                                                                                            | 5h and weekly (Gemini pool and Claude/GPT pool)                |
 | Z.ai GLM Coding Plan        | Candidate                       | Provider-specific client login                                    | Community HUDs exist; endpoint to verify                                                       | To investigate                                                                                                 | 5h prompt window reported by community tools                   |
 | Cursor                      | Excluded                        | Cursor app                                                        | Billing-month usage                                                                            | Not applicable                                                                                                 | Fixed monthly cycle                                            |
@@ -170,7 +171,9 @@ Token accounting for Claude:
 
 ---
 
-## OpenCode Go (implemented)
+## OpenCode Go (in verification)
+
+Implemented and exposed; live idle-window confirmation is pending because the live OpenCode Go account is shared with parallel agents that can anchor the rolling window.
 
 ### Auth
 

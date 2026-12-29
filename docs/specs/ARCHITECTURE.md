@@ -23,12 +23,12 @@ TokenTrigger is one native executable, `token-trigger`, with a library core and 
         | provider registry    |     | local stores           |
         |  codex adapter       |     |  config.toml           |
         |  claude adapter      |     |  state: history, locks |
-        |  (candidates later)  |     |  empty temp dirs       |
+        |  opencode adapter    |     |  empty temp dirs       |
         +----+------------+----+     +------------------------+
              |            |
    usage read|            |trigger (child process)
              v            v
-   provider usage API   official CLI (codex / claude / ...)
+   provider usage API   official CLI (codex / claude / opencode)
    or official app      with profile auth directory
    server interface
 ```
@@ -118,7 +118,7 @@ The guard is evaluated again for each profile in `trigger --all`. A skipped prof
 
 ## Configuration, state and paths
 
-Configuration and state follow platform conventions through a directories library rather than hard-coded home paths.
+Configuration and state follow platform conventions through the platform path helpers in `src/paths.rs` rather than hard-coded home paths.
 
 | Kind     | Windows                                          | macOS                                                          | Linux                                                                                              |
 | -------- | ------------------------------------------------ | -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -269,7 +269,7 @@ A trigger is a synthetic request and must behave like one:
 
 ### Decision: implementation language
 
-**Rust** gives a small native executable, strong types for the provider adapter contract, mature crates for the needed pieces (`clap`, `reqwest`, `serde`/`toml`, `portable-pty` for Unix PTY and Windows ConPTY, `tray-icon` or Tauri later) and lets the trigger, guard and report logic be unit-tested without a runtime. The cost is longer compile cycles and a steeper contribution barrier, accepted for a long-lived local tool.
+**Rust** gives a small native executable, strong types for the provider adapter contract, mature crates for the needed pieces (`clap`, `ureq`, `serde`/`toml`, `rusqlite`, with ecosystem crates available for future PTY/tray/Keychain follow-ups) and lets the trigger, guard and report logic be unit-tested without a runtime. The cost is longer compile cycles and a steeper contribution barrier, accepted for a long-lived local tool.
 
 Alternatives considered and not chosen: **Go** (fast builds and simple cross-compilation, but Windows ConPTY needs a third-party terminal package and the tray story is less uniform) and **TypeScript with Bun** (fast iteration, but a larger distribution and weaker PTY/keychain fit for a single executable).
 

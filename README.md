@@ -41,7 +41,7 @@ Comparison reflects publicly documented features of comparable tools; `—` mean
 | --- | --- | --- |
 | OpenAI Codex | Supported | App-server/HTTP usage read, guard, headless `codex exec` trigger, token report |
 | Claude Code | Supported | OAuth usage endpoint, headless `claude -p` trigger, token report; file-based credentials only (macOS Keychain login is not read yet) |
-| OpenCode Go | Supported | Rolling/weekly/monthly usage, `opencode run` trigger, token report |
+| OpenCode Go | Implemented; idle-window live check pending | Rolling/weekly/monthly usage, `opencode run` trigger, token report; shared OpenCode Go account can be anchored by parallel agents |
 | Google Antigravity, Z.ai GLM Coding Plan | Candidates | Need live account verification before implementation |
 | Cursor, GitHub Copilot, Grok Build | Not planned | Fixed pools; a first request does not start a new allowance |
 
@@ -49,7 +49,7 @@ Comparison reflects publicly documented features of comparable tools; `—` mean
 
 ### Direct download
 
-Download the archive for your platform from [GitHub Releases](https://github.com/leni8ec/token-trigger/releases/latest). Each archive contains `token-trigger` and the `tt` shim. On macOS/Linux make both executable, put the folder on `PATH`, and check `tt --version`. A `SHA256SUMS` file and Debian package (`.deb`) are attached to every release if you want to verify the download or install with `sudo apt install ./token-trigger_*.deb`.
+Download the archive for your platform from [GitHub Releases](https://github.com/leni8ec/token-trigger/releases/latest). Each archive contains `token-trigger` and the `tt` shim. On macOS/Linux make both executable, put the folder on `PATH`, and check `tt --version`. A `SHA256SUMS` file is attached to every release. The release workflow also builds a Debian package (`.deb`) for future tagged releases (it is not part of v0.1.1 yet); when present, install it with `sudo apt install ./token-trigger_*.deb`.
 
 ### Scoop (Windows)
 
