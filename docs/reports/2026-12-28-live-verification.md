@@ -115,6 +115,19 @@ The pre-release implementation review findings were fixed and released as [v0.1.
 - Temporary probe/manual macOS workflow files were removed from main after publishing; the tag-driven release workflow remains for future versions.
 - Post-v0.1.1 release automation (commits `08c7063`, `3c39dba`, `5797e0d` pushed to `main`): `.deb` build script, Scoop manifest auto-update, crates.io job with `CARGO_REGISTRY_TOKEN` or Trusted Publishing OIDC, removed personal Homebrew tap; `CARGO_REGISTRY_TOKEN` secret added in GitHub on 2026-12-29. CI run `52500199638` on `5797e0d`: Windows and Ubuntu jobs passed; `macos-latest` job was cancelled while queued. The new release pipeline steps have not yet run on a tagged release (still unverified end-to-end).
 
+### Release v0.2.0 (2026-12-29)
+
+- Tag `v0.2.0` at `b6e4986`; release workflow run `52515316376` completed with **all 5 jobs success**: `build (ubuntu-latest)`, `build (windows-latest)`, `build (macos-15)`, `publish`, `publish-crates`.
+- Release <https://github.com/leni8ec/token-trigger/releases/tag/v0.2.0> published 2026-12-29T12:03:27Z with:
+  - `token-trigger-v0.2.0-x86_64-pc-windows-msvc.zip` — 2,852,382 bytes; SHA-256 `5d2fc66ca621fa4f2dd207f6bf7f15151f4afd3a9082346a33390f1f0e09b8e1`
+  - `token-trigger-v0.2.0-x86_64-unknown-linux-gnu.tar.gz` — 3,553,828 bytes; SHA-256 `2144440195079d7fe173f29cfb8dc8e28dd7a2ed9bdd0a450b01d01f122a7e9b`
+  - `token-trigger-v0.2.0-aarch64-apple-darwin.tar.gz` — 3,160,987 bytes; SHA-256 `6d92f887f1186c3739c546fab2da367f5aba3c3e7a9c8a5a79c90f6f340fa01a`
+  - `token-trigger_0.2.0-1_amd64.deb` — 2,851,384 bytes; SHA-256 `aac6a0e9b68b67179e54fe709dd931ea4331d19aad9b33d9e7f64889c20f6df1`; verified with `dpkg-deb -I/-c`: `/usr/bin/token-trigger`, `/usr/bin/tt`, README, copyright; `Depends: libc6`
+  - `SHA256SUMS` — 454 bytes; downloaded `.deb` hash matched SHA256SUMS.
+- Scoop manifest updated automatically by the workflow: commit `637ed03` (`chore(release): update Scoop manifest for v0.2.0 [skip ci]`), URL/hash/extract_dir match the release.
+- crates.io package `token-trigger` version `0.2.0` published 2026-12-29T12:04:21Z via `CARGO_REGISTRY_TOKEN`; sparse index entry present.
+- Open follow-up: configure crates.io Trusted Publishing (`leni8ec` / `token-trigger` / workflow `release.yml`), then delete the `CARGO_REGISTRY_TOKEN` GitHub secret.
+
 ## Still unverified
 
 - OpenCode Go: a clean idle rolling-window usage payload (the sliding full-length reset placeholder is now recognized as idle) and a full `tt t opencode` `triggered` + `confirmed: true` run. Retry timers at +1/+5/+10/+20/+30/+60s after the next reset test the fix; parallel agents may anchor the window between attempts.
