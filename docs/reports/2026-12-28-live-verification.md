@@ -1,6 +1,6 @@
 # Live verification — 2026-12-28
 
-This report records live checks of `🎰 token-trigger` 0.1.0 (debug build) on the development machine and offline verification on WSL Ubuntu and macOS. It is evidence for M1/M2/M3 acceptance in the [foundation plan](../initiatives/0001-foundation/PLAN.md); normative behavior stays in the specifications.
+This report records live checks of `🎰 token-trigger` 0.1.0 (debug build) on the development machine and offline verification on WSL Ubuntu and macOS. It is evidence for M1/M2/M3 acceptance in the [implementation archive](../archive/implementation/0001-foundation.md); normative behavior stays in the specifications.
 
 ## Environment
 

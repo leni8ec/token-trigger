@@ -19,7 +19,7 @@ Subscription plans for coding agents use rolling usage windows. A five-hour wind
 - **Keeps your existing logins** — profiles point at auth directories and invoke the official CLIs; TokenTrigger never owns, copies or switches your credentials. (The Experimental Z.ai adapter is the documented exception: it reads a user-provided per-profile `api_key` file.)
 - **Runs on your schedule** — persistent timers use Windows Task Scheduler, macOS launchd or Linux systemd user timers, with no background daemon.
 
-Detailed behaviour and flags: [CLI contract](docs/specs/CLI.md), [provider specifications](docs/specs/PROVIDERS.md).
+Detailed behaviour and flags: [current status](docs/STATUS.md), [documentation index](docs/INDEX.md), [CLI contract](docs/specs/CLI.md), [provider specifications](docs/specs/PROVIDERS.md).
 
 ## Why TokenTrigger
 
@@ -27,7 +27,7 @@ Existing tools cover usage dashboards, warm-up scripts, account switchers and tr
 
 | Capability | token-trigger | CCLimitPing | codex-switcher | TokenTray | AI-Quota-Warmup |
 | --- | --- | --- | --- | --- | --- |
-| Providers | Codex, Claude Code, OpenCode Go | Codex, Claude Code | Codex, Claude Code, Antigravity | Many providers (dashboard) | Claude, Codex |
+| Providers | Codex, Claude Code, OpenCode Go; experimental Antigravity and Z.ai | Codex, Claude Code | Codex, Claude Code, Antigravity | Many providers (dashboard) | Claude, Codex |
 | Main shape | CLI + native OS timers | CLI + watcher/scheduler | Desktop tray app | Windows tray dashboard | Cloud worker |
 | Guarded trigger | Yes | Yes | Yes | — (monitor only) | Scheduled warm-up |
 | Per-trigger token proof | Yes | Partial (local stats) | — | — | — |
@@ -115,6 +115,7 @@ All commands, output shapes and exit codes are in [docs/specs/CLI.md](docs/specs
 
 ## Documentation
 
+- [Current status](docs/STATUS.md) · [Documentation index](docs/INDEX.md)
 - [Requirements](docs/specs/REQUIREMENTS.md) · [Architecture](docs/specs/ARCHITECTURE.md) · [CLI](docs/specs/CLI.md) · [Providers](docs/specs/PROVIDERS.md)
 
 ## Known limitations

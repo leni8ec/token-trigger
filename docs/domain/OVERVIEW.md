@@ -16,7 +16,7 @@ Terms below are the canonical vocabulary for specifications, code and documentat
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Provider        | A subscription-backed AI coding agent whose quota is enforced by the vendor, for example Codex or Claude Code. A provider adapter knows how to read its usage and how to trigger it.                                                                                                                                                   |
 | Profile         | A named binding of one provider to one auth directory, plus an enabled/disabled state and optional overrides such as model, effort, prompt or CLI path. Disabled profiles stay configured but are ignored by `--all`, schedules and implicit targets.                                                                                  |
-| Auth directory  | The persistent folder where an official CLI keeps its login and settings. Codex uses `CODEX_HOME` (default `~/.codex`); Claude Code uses `CLAUDE_CONFIG_DIR` (default `~/.claude`). A profile added without a custom folder gets a managed one at `<app data>/accounts/<name>`; TokenTrigger never owns or copies credential contents. |
+| Auth directory  | The persistent folder where an official CLI keeps its login and settings. Codex uses `CODEX_HOME` (default `~/.codex`); Claude Code uses `CLAUDE_CONFIG_DIR` (default `~/.claude`); OpenCode Go reuses its data folder named `opencode`. A profile added without a custom folder gets a managed one at `<app data>/accounts/<name>`. Experimental Antigravity uses the global `~/.gemini/antigravity-cli` folder managed by `agy`, and Experimental Z.ai stores its user-provided `api_key` in its profile folder. TokenTrigger never owns, copies or decrypts credential contents. |
 | Usage window    | A quota period tracked by the provider. Common kinds are the rolling session window (five hours), the weekly limit and, for some providers, a monthly limit. Plans differ: a plan may have only a weekly limit.                                                                                                                        |
 | Anchored window | A window whose period has started because a billable request was counted against it. Its reset time is fixed. An unanchored (idle) window has no start; usage APIs may still show a placeholder reset time that slides forward on every read.                                                                                          |
 | Usage read      | A request to a provider's usage source that does not create a billable model turn and therefore never starts a window.                                                                                                                                                                                                                 |
@@ -37,7 +37,7 @@ Terms below are the canonical vocabulary for specifications, code and documentat
 8. **Choose the default profile.** `tt profile default my-profile` makes `my-profile` the target of a bare `tt t`, whichever other enabled accounts exist.
 9. **Preview a trigger.** `tt t my-profile --dry-run` runs the guard and prints the exact command that would be executed without sending anything. There is no schedule dry-run: `tt s` itself lists every timer with its next time.
 10. **Run on a schedule.** `tt s my-profile 100` sets a one-shot timer for `my-profile` in 100 minutes (1 h 40 min); `tt s my-profile 6.00 14:30` adds daily timers at 06:00 and 14:30; `tt s my-profile --every 5h` adds a repeating timer (5 h 01 min effective; other durations are exact); `tt s --all --every 2h` does the same for every enabled profile. Timers are stored per profile and registered with the native OS scheduler; when due, the OS task runs `tt s fire <id>` through the guard. `tt s` lists stored timers and `tt s remove` / `tt s clear` delete them and their OS tasks.
-11. **Sign in a new account using native tooling.** After `tt profile add my-profile --provider codex`, `tt auth login my-profile` runs the provider's official login command with that profile's auth directory; the official CLI creates the login inside the managed folder. TokenTrigger does not implement its own authentication, token entry or credential storage.
+11. **Sign in a new account using native tooling.** After `tt profile add my-profile --provider codex`, `tt auth login my-profile` runs the provider's official login command with that profile's auth directory; the official CLI creates the login inside the managed folder. TokenTrigger does not implement its own authentication, token entry or credential storage. Experimental Z.ai has no native login wrapper: the user places an API key in the profile's `api_key` file.
 
 ## Product invariants
 
@@ -53,35 +53,31 @@ These rules hold for every provider adapter and every interface (CLI now, tray o
 
 ## Scope boundaries
 
-**In scope for the first releases**
+**In scope**
 
-- Codex profiles: list, models (show, set provider override, reset), scan, guard, trigger, report, JSON output, dry run and custom auth directories.
-- Claude Code profiles: the same capabilities once a reliable subscription-billing trigger path is confirmed.
-- Explicit profile management: `tt scan`, folder-based `tt profile add`, `use` / `unuse` enable state, `profile default`, and login delegation to the official CLI.
-- Persistent per-profile timers through `tt schedule` / `tt s`: one-shot relative timers up to 24 hours, daily absolute times, and `--every` repeating intervals, executed by native OS scheduled tasks with the guard at every firing.
-- Program identity `🎰 token-trigger`: the full name with the icon appears in help (also shown by bare `tt`), `--version` / `-v`, titled screens and README; `tt` is only the command alias and never carries the icon.
-- Local history of trigger reports, a diagnostic command that never spends quota, `tt purge` for removing all program data safely, and a canonical `token-trigger` binary with a `tt` shim.
+- Provider profiles (Supported: Codex, Claude Code; In verification: OpenCode Go; Experimental with explicit opt-in: Google Antigravity, Z.ai GLM Coding Plan): list, models (show, set provider override, reset), explicit scan, guard, trigger, report, JSON output, dry run and auth directories.
+- Explicit profile management: `tt scan`, `tt profile add` (managed or custom folders), `use` / `unuse`, `profile default`, native login delegation to the official CLI, and `--experimental` opt-in for Experimental providers.
+- Persistent per-profile timers through `tt schedule` / `tt s`: one-shot relative timers up to 24 hours, daily absolute times and `--every` repeating intervals, executed by native OS scheduled tasks with the guard at every firing.
+- Program identity `🎰 token-trigger`: the full name with the icon appears in help, `--version` / `-v`, titled screens and README; `tt` is only the command alias.
+- Local history of trigger reports, a diagnostic command that never spends quota, `tt purge`, and the canonical `token-trigger` binary with a `tt` shim.
 
-**Later, after the core CLI is proven**
+**Later**
 
 - Reset-anchored foreground watcher that triggers after a window resets, only when the guard allows.
 - Tray application on top of the same core library.
-- Additional providers that meet the same evidence bar, and read-only listing of reset credits.
+- Read-only listing of reset credits.
 
 **Non-goals**
 
 - Raising, bypassing or sharing provider limits, or hiding usage from the provider.
-- Managing API-key or usage-based billing; only subscription windows that start with a request are relevant.
 - Replacing official agents, intercepting their traffic or acting as a local inference proxy.
 - Automatic account rotation when a limit is reached.
-- Standalone authentication: no own OAuth login flow, token vault or credential copying. A profile points at an existing auth directory, and creating a new login delegates to the official CLI.
-- Editing provider credential files as the primary way to authenticate; TokenTrigger delegates login to the official CLI whenever the provider supports it.
+- Standalone authentication: no own OAuth login flow, token vault or credential copying; login delegates to the official CLI. Experimental Z.ai reads a user-provided per-profile `api_key` file without implementing a login or token vault.
+- Decrypting or scraping another application's credential store (for example ZCode's encrypted OAuth file or private desktop protocol).
 
 ## Design stance
 
-The idea is sound, but the durable value is not only the trigger itself. Other projects already warm Codex windows. What is missing is a principled tool that (a) treats the guard as a first-class safety mechanism so it never burns quota to start a window that is already running, (b) makes token cost of the trigger explicit and verifiable down to cached and uncached input, and (c) keeps provider-specific knowledge behind one adapter contract so new subscription tools can be added without rewriting the CLI.
-
-Codex is the right first provider: a headless, ephemeral, JSON-reporting command exists and multiple profiles map cleanly to `CODEX_HOME`. Claude Code is valuable but harder: the community evidence shows its subscription trigger is sensitive to how the CLI is invoked, so it is specified separately with explicit trigger modes and an acceptance gate. For other providers the same evidence bar applies: a provider is supported only after its zero-quota usage read, anchored-window detection, guarded trigger and token accounting are demonstrated on a real account.
+The durable value is not only the trigger itself: TokenTrigger treats the guard as a first-class safety mechanism so it never burns quota to start an already-running window, makes trigger cost explicit and verifiable down to cached and uncached input, and keeps provider-specific knowledge behind one adapter contract so new subscription tools can be added without rewriting the CLI. Provider status is evidence-based: Supported requires demonstration on a real account; Experimental adapters are implemented behind explicit opt-in while live verification remains pending, and are tracked in [STATUS.md](../STATUS.md).
 
 ## Related documents
 
