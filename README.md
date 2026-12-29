@@ -40,7 +40,7 @@ Comparison reflects publicly documented features of comparable tools; `—` mean
 | Provider | Status | Notes |
 | --- | --- | --- |
 | OpenAI Codex | Supported | App-server/HTTP usage read, guard, headless `codex exec` trigger, token report |
-| Claude Code | Supported | OAuth usage endpoint, headless `claude -p` trigger, token report; file-based credentials only (macOS Keychain login is not read yet) |
+| Claude Code | Supported | OAuth usage endpoint, headless `claude -p` trigger, token report; file-based credentials and macOS Keychain via `security` |
 | OpenCode Go | Implemented; idle-window live check pending | Rolling/weekly/monthly usage, `opencode run` trigger, token report; idle placeholder anchoring fixed, retry pending |
 | Google Antigravity, Z.ai GLM Coding Plan | Candidates | Need live account verification before implementation |
 | Cursor, GitHub Copilot, Grok Build | Not planned | Fixed pools; a first request does not start a new allowance |
@@ -99,7 +99,6 @@ All commands, output shapes and exit codes are in [docs/specs/CLI.md](docs/specs
 ## Known limitations
 
 - Usage endpoints and CLI flags are internal surfaces that change without notice. Adapters fail closed: if usage cannot be read or parsed, no trigger is sent.
-- Claude Code on macOS may store its login only in the system Keychain; TokenTrigger currently reads only `<config_dir>/.credentials.json`, so such profiles report missing credentials until the Keychain reader is implemented.
 
 ## License
 

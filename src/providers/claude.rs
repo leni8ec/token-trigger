@@ -7,6 +7,7 @@ use crate::runner::{run, RunSpec};
 use crate::usage::{ScopedWindow, UsageSnapshot, UsageWindow};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -17,8 +18,19 @@ const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const CLAUDE_OAUTH_BETA: &str = "oauth-2025-04-20";
 const CLAUDE_API_VERSION: &str = "2023-06-01";
 const CLAUDE_USER_AGENT: &str = "claude-cli/2.1.358 (external, cli)";
+const CLAUDE_KEYCHAIN_SERVICE_BASE: &str = "Claude Code-credentials";
 const FIVE_HOURS: u64 = 18000;
 const WEEKLY: u64 = 604800;
+
+#[derive(Debug, Clone)]
+enum AuthSource {
+    File(PathBuf),
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Keychain {
+        service: String,
+        account: Option<String>,
+    },
+}
 
 #[derive(Debug, Clone)]
 struct ClaudeAuth {
@@ -27,39 +39,132 @@ struct ClaudeAuth {
     refresh_token: Option<String>,
     raw: Value,
     wrapped: bool,
+    source: AuthSource,
 }
 
 pub fn credentials_path(auth_dir: &Path) -> PathBuf {
     auth_dir.join(".credentials.json")
 }
 
+fn default_claude_dir() -> Option<PathBuf> {
+    crate::paths::home_dir().map(|home| home.join(".claude"))
+}
+
+fn keychain_service_name(auth_dir: &Path, default_dir: Option<&Path>) -> String {
+    let normalized = |path: &Path| {
+        path.to_string_lossy()
+            .trim_end_matches(['/', '\\'])
+            .to_string()
+    };
+    let is_default = default_dir
+        .map(|dir| normalized(dir) == normalized(auth_dir))
+        .unwrap_or(false);
+    if is_default {
+        return CLAUDE_KEYCHAIN_SERVICE_BASE.to_string();
+    }
+    let digest = Sha256::digest(auth_dir.to_string_lossy().as_bytes());
+    let suffix: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{CLAUDE_KEYCHAIN_SERVICE_BASE}-{suffix}")
+}
+
+fn keychain_service(auth_dir: &Path) -> String {
+    let default = default_claude_dir();
+    keychain_service_name(auth_dir, default.as_deref())
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn parse_keychain_account(output: &str) -> Option<String> {
+    let marker = "\"acct\"<blob>=\"";
+    let start = output.find(marker)? + marker.len();
+    let rest = &output[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn keychain_read(service: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("/usr/bin/security")
+            .args(["find-generic-password", "-s", service, "-w"])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = service;
+        None
+    }
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn keychain_account(service: &str) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("/usr/bin/security")
+            .args(["find-generic-password", "-s", service])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        parse_keychain_account(&String::from_utf8_lossy(&output.stdout))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = service;
+        None
+    }
+}
+
+fn keychain_write(service: &str, account: Option<&str>, blob: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut args: Vec<&str> = vec!["add-generic-password", "-U", "-s", service, "-w", blob];
+        if let Some(account) = account.filter(|value| !value.is_empty()) {
+            args.push("-a");
+            args.push(account);
+        }
+        let output = std::process::Command::new("/usr/bin/security")
+            .args(&args)
+            .output()
+            .map_err(|e| format!("could not run /usr/bin/security: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "security add-generic-password failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (service, account, blob);
+        Err("macOS Keychain is not available on this platform".to_string())
+    }
+}
+
 pub fn check_auth(auth_dir: &Path) -> Result<(), String> {
     load_auth(auth_dir).map(|_| ()).map_err(|e| e.message)
 }
 
-fn load_auth(auth_dir: &Path) -> AppResult<ClaudeAuth> {
-    let path = credentials_path(auth_dir);
-    if !path.is_file() {
-        return Err(AppError::runtime(
-            "auth_missing",
-            format!(
-                "Claude Code credentials not found at {}; run `tt auth login <profile>` or `CLAUDE_CONFIG_DIR={} claude auth login` (macOS Keychain storage is not read in this build)",
-                path.display(),
-                auth_dir.display()
-            ),
-        ));
-    }
-    let text = fs::read_to_string(&path).map_err(|e| {
-        AppError::runtime(
-            "auth_error",
-            format!("could not read {}: {e}", path.display()),
-        )
-    })?;
-    let raw: Value = serde_json::from_str(&text).map_err(|e| {
-        AppError::runtime(
-            "auth_error",
-            format!("invalid credentials file {}: {e}", path.display()),
-        )
+fn parse_auth_text(
+    auth_dir: &Path,
+    text: &str,
+    source: AuthSource,
+    origin: &str,
+) -> AppResult<ClaudeAuth> {
+    let raw: Value = serde_json::from_str(text).map_err(|e| {
+        AppError::runtime("auth_error", format!("invalid credentials from {origin}: {e}"))
     })?;
     let (wrapper, wrapped) = match raw.get("claudeAiOauth").and_then(|v| v.as_object()) {
         Some(_) => (
@@ -76,7 +181,7 @@ fn load_auth(auth_dir: &Path) -> AppResult<ClaudeAuth> {
     if access.is_empty() {
         return Err(AppError::runtime(
             "auth_error",
-            format!("{} has no claudeAiOauth.accessToken", path.display()),
+            format!("{origin} has no claudeAiOauth.accessToken"),
         ));
     }
     Ok(ClaudeAuth {
@@ -88,7 +193,53 @@ fn load_auth(auth_dir: &Path) -> AppResult<ClaudeAuth> {
             .map(|s| s.to_string()),
         raw,
         wrapped,
+        source,
     })
+}
+
+fn load_auth(auth_dir: &Path) -> AppResult<ClaudeAuth> {
+    #[cfg(target_os = "macos")]
+    {
+        let service = keychain_service(auth_dir);
+        if let Some(blob) = keychain_read(&service) {
+            let account = keychain_account(&service);
+            return parse_auth_text(
+                auth_dir,
+                &blob,
+                AuthSource::Keychain {
+                    service: service.clone(),
+                    account,
+                },
+                &format!("macOS Keychain item `{service}`"),
+            );
+        }
+    }
+    let path = credentials_path(auth_dir);
+    if !path.is_file() {
+        let missing = if cfg!(target_os = "macos") {
+            format!(
+                "Claude Code credentials not found in macOS Keychain (`{}`) or at {}; run `tt auth login <profile>` or `CLAUDE_CONFIG_DIR={} claude auth login`",
+                keychain_service(auth_dir),
+                path.display(),
+                auth_dir.display()
+            )
+        } else {
+            format!(
+                "Claude Code credentials not found at {}; run `tt auth login <profile>` or `CLAUDE_CONFIG_DIR={} claude auth login`",
+                path.display(),
+                auth_dir.display()
+            )
+        };
+        return Err(AppError::runtime("auth_missing", missing));
+    }
+    let text = fs::read_to_string(&path).map_err(|e| {
+        AppError::runtime(
+            "auth_error",
+            format!("could not read {}: {e}", path.display()),
+        )
+    })?;
+    let origin = path.display().to_string();
+    parse_auth_text(auth_dir, &text, AuthSource::File(path), &origin)
 }
 
 fn persist_auth(
@@ -126,14 +277,26 @@ fn persist_auth(
             obj.insert("expiresAt".into(), json!(e));
         }
     }
-    let path = credentials_path(&auth.auth_dir);
-    let text = serde_json::to_string_pretty(&auth.raw)?;
-    crate::paths::write_atomic_file(&path, text.as_bytes(), true).map_err(|e| {
-        AppError::runtime(
-            "auth_error",
-            format!("could not update {}: {e}", path.display()),
-        )
-    })?;
+    match auth.source.clone() {
+        AuthSource::File(path) => {
+            let text = serde_json::to_string_pretty(&auth.raw)?;
+            crate::paths::write_atomic_file(&path, text.as_bytes(), true).map_err(|e| {
+                AppError::runtime(
+                    "auth_error",
+                    format!("could not update {}: {e}", path.display()),
+                )
+            })?;
+        }
+        AuthSource::Keychain { service, account } => {
+            let text = serde_json::to_string(&auth.raw)?;
+            keychain_write(&service, account.as_deref(), &text).map_err(|e| {
+                AppError::runtime(
+                    "auth_error",
+                    format!("could not update macOS Keychain item `{service}`: {e}"),
+                )
+            })?;
+        }
+    }
     Ok(())
 }
 
@@ -523,6 +686,37 @@ pub fn execute_trigger(plan: &TriggerPlan) -> AppResult<(TriggerEvidence, u64)> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keychain_service_uses_base_for_default_and_hashes_custom_dir() {
+        let default = Path::new("/Users/me/.claude");
+        assert_eq!(
+            keychain_service_name(default, Some(default)),
+            "Claude Code-credentials"
+        );
+        assert_eq!(
+            keychain_service_name(Path::new("/Users/me/.claude/"), Some(default)),
+            "Claude Code-credentials"
+        );
+        assert_eq!(
+            keychain_service_name(Path::new("/Users/me/.claude-work"), Some(default)),
+            "Claude Code-credentials-1e91dd84"
+        );
+        assert_ne!(
+            keychain_service_name(Path::new("/Users/me/.claude-personal"), Some(default)),
+            "Claude Code-credentials-1e91dd84"
+        );
+    }
+
+    #[test]
+    fn parses_keychain_account_attribute() {
+        let output = "keychain: \"/Users/me/Library/Keychains/login.keychain-db\"\nclass: \"genp\"\nattribute: \"acct\"<blob>=\"user@example.com\"\n";
+        assert_eq!(
+            parse_keychain_account(output).as_deref(),
+            Some("user@example.com")
+        );
+        assert_eq!(parse_keychain_account("no account here"), None);
+    }
 
     #[test]
     fn normalizes_five_hour_and_weekly() {

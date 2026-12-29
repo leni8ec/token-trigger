@@ -32,7 +32,7 @@ Codex and Claude Code are supported providers. OpenCode Go is implemented with l
 - **FR-2.4** An idle (unanchored) window must not be reported as active. For Codex the adapter compares the server's remaining time with the full window length; a window with the full length remaining is idle even if a reset time is returned.
 - **FR-2.5** If the provider reports no rolling short window for the account (for example a plan with only a weekly limit), the snapshot marks it as absent. The guard treats this as not triggerable rather than an error.
 - **FR-2.6** Usage failures are classified: missing auth, expired or rejected auth, subscription access disabled, rate limited (with retry time when provided), network failure, unexpected response shape, and provider CLI unavailable. The message must name the profile and the failing step without exposing tokens.
-- **FR-2.7** Token refresh, when required, goes through the provider's official local interface if one owns refresh (for example the Codex app-server). If direct refresh is unavoidable, the adapter serializes refreshes per auth directory through a lock, writes rotated tokens back atomically to the original store, preserves unknown fields and file permissions, and never refreshes concurrently with another TokenTrigger process for the same auth directory.
+- **FR-2.7** Token refresh, when required, goes through the provider's official local interface if one owns refresh (for example the Codex app-server). If direct refresh is unavoidable, the adapter serializes refreshes per auth directory through a lock, writes rotated tokens back to the original store (atomic file write-back or macOS Keychain update preserving the `acct` attribute), preserves unknown fields and file permissions, and never refreshes concurrently with another TokenTrigger process for the same auth directory.
 - **FR-2.8** A rate-limit response is honored: the adapter records the retry time per profile in local state and does not call the usage endpoint again before it expires.
 
 ### 3. Guard
@@ -133,7 +133,7 @@ The provider is accepted when, on the supported OS, with at least two Codex prof
 
 ### Claude Code end to end
 
-Claude Code is verified by offline fixture tests covering usage normalization, weekly-only plans, idle windows, result usage parsing and headless trigger command construction. Automated tests remain offline; interactive PTY fallback and macOS Keychain credential reading are documented follow-ups. Claude Code currently reads only file-based credentials (`<config_dir>/.credentials.json`); credentials stored only in the macOS login Keychain are reported as missing.
+Claude Code is verified by offline fixture tests covering usage normalization, weekly-only plans, idle windows, result usage parsing, headless trigger command construction, and macOS Keychain service naming/account parsing. Automated tests remain offline; interactive PTY fallback remains a documented follow-up. Claude Code reads file-based credentials (`<config_dir>/.credentials.json`) and on macOS the login Keychain via `security`, with file fallback; live macOS verification is pending host access.
 
 ### Additional providers
 
