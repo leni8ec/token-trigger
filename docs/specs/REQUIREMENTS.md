@@ -133,7 +133,7 @@ The provider is accepted when, on the supported OS, with at least two Codex prof
 
 ### Claude Code end to end
 
-Claude Code is verified by offline fixture tests covering usage normalization, weekly-only plans, idle windows, result usage parsing, headless trigger command construction, and macOS Keychain service naming/account parsing. Automated tests remain offline; interactive PTY fallback remains a documented follow-up. Claude Code reads file-based credentials (`<config_dir>/.credentials.json`) and on macOS the login Keychain via `security`, with file fallback; live macOS verification is pending host access.
+Claude Code is verified by offline fixture tests covering usage normalization, weekly-only plans, idle windows, result usage parsing, headless trigger command construction, and macOS Keychain service naming/account parsing. Automated tests remain offline; interactive PTY fallback remains a documented follow-up. Claude Code reads file-based credentials (`<config_dir>/.credentials.json`) and on macOS the login Keychain via `security`, with file fallback; macOS Keychain read/write was verified with a synthetic temporary Keychain item.
 
 ### Additional providers
 
