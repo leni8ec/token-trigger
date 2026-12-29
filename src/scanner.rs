@@ -264,6 +264,7 @@ fn merge_candidates(config: &mut Config, candidates: Vec<Candidate>) -> ScanOutc
                 provider: cand.provider.clone(),
                 auth_dir: auth_dir.clone(),
                 enabled: true,
+                experimental: false,
                 model: None,
                 effort: None,
                 prompt: None,

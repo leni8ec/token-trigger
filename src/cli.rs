@@ -103,6 +103,8 @@ enum ProfileCmd {
         cli_path: Option<String>,
         #[arg(long = "extra-arg", value_name = "ARG")]
         extra_args: Vec<String>,
+        #[arg(long)]
+        experimental: bool,
     },
     Use {
         name: String,
@@ -280,6 +282,7 @@ fn dispatch(ctx: &Ctx, command: Commands) -> AppResult<i32> {
                 prompt,
                 cli_path,
                 extra_args,
+                experimental,
             } => commands::cmd_profile_add(
                 ctx,
                 ProfileAddArgs {
@@ -291,6 +294,7 @@ fn dispatch(ctx: &Ctx, command: Commands) -> AppResult<i32> {
                     prompt,
                     cli_path,
                     extra_args,
+                    experimental,
                 },
             ),
             ProfileCmd::Use { name } => commands::cmd_profile_use(ctx, &name),

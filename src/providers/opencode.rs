@@ -626,6 +626,7 @@ mod tests {
             provider: "opencode".into(),
             auth_dir: "C:\\data\\other".into(),
             enabled: true,
+            experimental: false,
             model: None,
             effort: None,
             prompt: None,

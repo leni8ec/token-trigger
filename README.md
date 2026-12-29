@@ -2,7 +2,7 @@
 
 > Start subscription usage windows for AI coding agents when you want — with the smallest possible request and an exact token bill.
 
-Rust CLI for **Codex**, **Claude Code** and **OpenCode Go**.
+Rust CLI for **Codex**, **Claude Code** and **OpenCode Go**, with experimental **Google Antigravity** and **Z.ai GLM Coding Plan** support.
 
 ## Problem
 
@@ -16,7 +16,7 @@ Subscription plans for coding agents use rolling usage windows. A five-hour wind
 - **Starts a new window only when it makes sense** — checks fresh usage first and skips when the session is active, the weekly limit is exhausted, or the plan has no rolling session window.
 - **Sends the smallest practical request** — cheapest configured model and effort, minimal prompt, empty working directory, no project rules, tools or saved session.
 - **Reports the exact token bill** — reply, input split into cached and uncached, output, total, duration and window state before/after, taken from the provider's proof event.
-- **Keeps your existing logins** — profiles point at auth directories and invoke the official CLIs; TokenTrigger never owns, copies or switches your credentials.
+- **Keeps your existing logins** — profiles point at auth directories and invoke the official CLIs; TokenTrigger never owns, copies or switches your credentials. (The Experimental Z.ai adapter is the documented exception: it reads a user-provided per-profile `api_key` file.)
 - **Runs on your schedule** — persistent timers use Windows Task Scheduler, macOS launchd or Linux systemd user timers, with no background daemon.
 
 Detailed behaviour and flags: [CLI contract](docs/specs/CLI.md), [provider specifications](docs/specs/PROVIDERS.md).
@@ -41,9 +41,12 @@ Comparison reflects publicly documented features of comparable tools; `—` mean
 | --- | --- | --- |
 | OpenAI Codex | Supported | App-server/HTTP usage read, guard, headless `codex exec` trigger, token report |
 | Claude Code | Supported | OAuth usage endpoint, headless `claude -p` trigger, token report; file-based credentials and macOS Keychain via `security` |
-| OpenCode Go | Implemented; idle-window live check pending | Rolling/weekly/monthly usage, `opencode run` trigger, token report; idle placeholder anchoring fixed, retry pending |
-| Google Antigravity, Z.ai GLM Coding Plan | Candidates | Need live account verification before implementation |
+| OpenCode Go | In verification (idle-window live check pending) | Rolling/weekly/monthly usage, `opencode run` trigger, token report; idle placeholder anchoring fixed, retry pending |
+| Google Antigravity | Experimental (`--experimental`) | Offline-verified adapter: `agy usage --json` normalization, `agy --print` trigger, token proof; live check blocked on VPN + `agy login` |
+| Z.ai GLM Coding Plan | Experimental (`--experimental`) | Offline-verified adapter: `api.z.ai` quota endpoint, Claude Code CLI trigger with Z.ai env, per-profile `api_key` file; live check awaits an API key |
 | Cursor, GitHub Copilot, Grok Build | Not planned | Fixed pools; a first request does not start a new allowance |
+
+Experimental providers require explicit opt-in and rely on undocumented provider behavior; their live verification is tracked in [docs/reports/2026-12-29-stage4-closure.md](docs/reports/2026-12-29-stage4-closure.md). See [docs/specs/PROVIDERS.md](docs/specs/PROVIDERS.md) for setup details.
 
 ## Install
 
@@ -99,6 +102,8 @@ Cargo uses its standard `target/` directory:
 tt scan                                # find existing logins
 tt profile add my-profile --provider codex   # or --auth-dir <existing folder>
 tt auth login my-profile                     # official CLI login
+# experimental: tt profile add agy --provider antigravity --experimental
+# experimental: tt profile add zai --provider zai --experimental  # then put key in accounts/zai/api_key
 tt list                                      # current usage windows
 tt t my-profile --dry-run                    # what would be sent
 tt t my-profile                              # guard + trigger + report

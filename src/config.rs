@@ -41,12 +41,18 @@ pub struct ProviderOverride {
     pub effort: String,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Profile {
     pub provider: String,
     pub auth_dir: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub experimental: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -123,11 +129,17 @@ impl Config {
                     "profile '{name}' has an empty auth_dir"
                 )));
             }
-            if crate::providers::find_meta(&profile.provider).is_none() {
+            let Some(meta) = crate::providers::find_meta(&profile.provider) else {
                 return Err(AppError::config(format!(
                     "profile '{name}' uses unsupported provider '{}' (supported: {})",
                     profile.provider,
                     crate::providers::supported_ids().join(", ")
+                )));
+            };
+            if meta.experimental && !profile.experimental {
+                return Err(AppError::config(format!(
+                    "profile '{name}' uses experimental provider '{}' and requires experimental = true",
+                    profile.provider
                 )));
             }
             if !Path::new(&profile.auth_dir).is_absolute() {
@@ -306,6 +318,7 @@ mod tests {
             provider: provider.into(),
             auth_dir: auth_dir.into(),
             enabled: true,
+            experimental: false,
             model: None,
             effort: None,
             prompt: None,
@@ -327,6 +340,20 @@ mod tests {
         let mut cfg = Config::default();
         cfg.profiles.insert("ok".into(), profile("codex", &abs));
         assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn experimental_provider_requires_opt_in() {
+        let abs = std::env::temp_dir().to_string_lossy().to_string();
+        let mut cfg = Config::default();
+        cfg.profiles
+            .insert("agy".into(), profile("antigravity", &abs));
+        assert!(cfg.validate().is_err());
+        cfg.profiles.get_mut("agy").unwrap().experimental = true;
+        assert!(cfg.validate().is_ok());
+        cfg.profiles.get_mut("agy").unwrap().experimental = false;
+        cfg.profiles.insert("zai".into(), profile("zai", &abs));
+        assert!(cfg.validate().is_err());
     }
 
     #[test]

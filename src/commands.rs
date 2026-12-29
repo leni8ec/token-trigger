@@ -5,7 +5,7 @@ use crate::paths::{
     absolute_string, ensure_dir, expand_path, normalize_path, write_atomic_file, Paths,
 };
 use crate::providers::{all_meta, find_meta, resolve_model, ProviderMeta};
-use crate::providers::{claude, codex, opencode};
+use crate::providers::{antigravity, claude, codex, opencode, zai};
 use crate::report::{
     render_summary, render_trigger_human, ReportError, ReportSummary, TriggerReport,
 };
@@ -229,6 +229,10 @@ pub fn read_profile_usage(
         "codex" => codex::read_usage(Path::new(&profile.auth_dir), profile.cli_path.as_deref()),
         "claude" => claude::read_usage(Path::new(&profile.auth_dir)),
         "opencode" => opencode::read_usage(Path::new(&profile.auth_dir)),
+        "antigravity" => {
+            antigravity::read_usage(Path::new(&profile.auth_dir), profile.cli_path.as_deref())
+        }
+        "zai" => zai::read_usage(Path::new(&profile.auth_dir)),
         _ => Err(AppError::usage(format!(
             "provider '{}' is not supported by this build",
             meta.id
@@ -367,6 +371,8 @@ pub fn run_trigger_for_profile(
         }
         "claude" => claude::prepare_trigger(profile, config),
         "opencode" => opencode::prepare_trigger(profile, config),
+        "antigravity" => antigravity::prepare_trigger(profile, config),
+        "zai" => zai::prepare_trigger(profile, config),
         _ => Err(AppError::usage(format!(
             "provider '{}' is not supported by this build",
             meta.id
@@ -399,6 +405,8 @@ pub fn run_trigger_for_profile(
     let result = match provider.as_str() {
         "claude" => claude::execute_trigger(&plan),
         "opencode" => opencode::execute_trigger(&plan),
+        "antigravity" => antigravity::execute_trigger(&plan),
+        "zai" => zai::execute_trigger(&plan),
         _ => codex::execute_trigger(&plan),
     };
     crate::providers::common::remove_temp_workspace(&plan.cwd);
@@ -843,6 +851,7 @@ pub fn cmd_models(
             "effort": effort,
             "effort_fallback": meta.effort_fallback,
             "source": source,
+            "experimental": meta.experimental,
         }));
     }
     if ctx.json {
@@ -896,6 +905,7 @@ pub fn cmd_profile_list(ctx: &Ctx) -> AppResult<i32> {
             "model": p.model,
             "effort": p.effort,
             "cli_path": p.cli_path,
+            "experimental": p.experimental,
         }));
     }
     if ctx.json {
@@ -924,6 +934,17 @@ pub struct ProfileAddArgs {
     pub prompt: Option<String>,
     pub cli_path: Option<String>,
     pub extra_args: Vec<String>,
+    pub experimental: bool,
+}
+
+fn ensure_experimental_opt_in(meta: &ProviderMeta, experimental: bool) -> AppResult<()> {
+    if meta.experimental && !experimental {
+        return Err(AppError::usage(format!(
+            "provider '{}' is experimental and relies on undocumented behavior; pass --experimental to opt in",
+            meta.id
+        )));
+    }
+    Ok(())
 }
 
 fn validate_opencode_data_dir(dir: &Path) -> AppResult<()> {
@@ -999,7 +1020,15 @@ pub fn cmd_profile_add(ctx: &Ctx, args: ProfileAddArgs) -> AppResult<i32> {
                     meta.id
                 )));
             }
-            if meta.id == "opencode" {
+            ensure_experimental_opt_in(meta, args.experimental)?;
+            if meta.id == "antigravity" {
+                let dir = antigravity::default_data_dir().ok_or_else(|| {
+                    AppError::usage(
+                        "Google Antigravity CLI config folder ~/.gemini/antigravity-cli was not found; run `agy login` first or pass --auth-dir",
+                    )
+                })?;
+                (meta.id.to_string(), absolute_string(&dir))
+            } else if meta.id == "opencode" {
                 let dir = opencode::default_data_dir().ok_or_else(|| {
                     AppError::usage(
                         "OpenCode Go data folder with opencode.db/auth.json was not found; pass --auth-dir <opencode data dir> or run `opencode auth login` first",
@@ -1054,6 +1083,7 @@ pub fn cmd_profile_add(ctx: &Ctx, args: ProfileAddArgs) -> AppResult<i32> {
                     meta.id
                 )));
             }
+            ensure_experimental_opt_in(meta, args.experimental)?;
             if !dir.exists() {
                 if meta.id == "opencode" {
                     return Err(AppError::usage(format!(
@@ -1081,6 +1111,7 @@ pub fn cmd_profile_add(ctx: &Ctx, args: ProfileAddArgs) -> AppResult<i32> {
         provider: provider.clone(),
         auth_dir: auth_dir.clone(),
         enabled: true,
+        experimental: args.experimental,
         model: args.model.clone(),
         effort: args.effort.clone(),
         prompt: args.prompt.clone(),
@@ -1100,19 +1131,28 @@ pub fn cmd_profile_add(ctx: &Ctx, args: ProfileAddArgs) -> AppResult<i32> {
             "provider": provider,
             "auth_dir": auth_dir,
             "enabled": true,
+            "experimental": args.experimental,
             "updated": existed,
             "model": args.model,
             "effort": args.effort,
         }));
     } else {
         if args.auth_dir.is_none() {
+            let next_step = if provider == "zai" {
+                format!(
+                    "create {} with your Z.ai API key",
+                    zai::key_path(Path::new(&auth_dir)).display()
+                )
+            } else {
+                format!("tt auth login {}", args.name)
+            };
             println!(
-                "{} profile {} ({}).\nAuth folder: {}\nNext step: tt auth login {}",
+                "{} profile {} ({}).\nAuth folder: {}\nNext step: {}",
                 if existed { "Updated" } else { "Added" },
                 args.name,
                 provider,
                 auth_dir,
-                args.name
+                next_step
             );
         } else {
             println!(
@@ -1253,11 +1293,44 @@ pub fn cmd_auth_login(ctx: &Ctx, profile_name: &str) -> AppResult<i32> {
             profile.provider
         ))
     })?;
+    if meta.id == "zai" {
+        return Err(AppError::usage(format!(
+            "provider 'zai' has no native login wrapper; create {} containing your Z.ai API key (experimental provider)",
+            zai::key_path(Path::new(&profile.auth_dir)).display()
+        )));
+    }
     if !meta.native_login {
         return Err(AppError::usage(format!(
             "provider '{}' has no native login wrapper",
             meta.id
         )));
+    }
+    if meta.id == "antigravity" {
+        let program = profile
+            .cli_path
+            .clone()
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| "agy".to_string());
+        if !ctx.json {
+            println!("Running: {program} login");
+        }
+        let mut spec = RunSpec::new(program.clone());
+        spec.args = vec!["login".into()];
+        spec.timeout = Duration::from_secs(3600);
+        spec.inherit_stdio = true;
+        let out = run(&spec)?;
+        if !out.success {
+            return Err(AppError::runtime(
+                "auth_login_failed",
+                format!("{program} login exited with a non-zero status"),
+            ));
+        }
+        if ctx.json {
+            ctx.print_json(
+                &json!({"profile": profile_name, "provider": "antigravity", "logged_in": true}),
+            );
+        }
+        return Ok(EXIT_OK);
     }
     if meta.id == "opencode" {
         let program = profile
@@ -1402,15 +1475,18 @@ pub fn cmd_doctor(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
         } else {
             let program = profile.cli_path.clone().unwrap_or_else(|| {
                 match profile.provider.as_str() {
-                    "claude" => "claude",
+                    "claude" | "zai" => "claude",
                     "opencode" => "opencode",
+                    "antigravity" => "agy",
                     _ => "codex",
                 }
                 .to_string()
             });
             let mut spec = RunSpec::new(program.clone());
             spec.args = vec!["--version".into()];
-            spec.env = vec![("CODEX_HOME".into(), profile.auth_dir.clone())];
+            if profile.provider == "codex" {
+                spec.env = vec![("CODEX_HOME".into(), profile.auth_dir.clone())];
+            }
             spec.timeout = Duration::from_secs(5);
             match run(&spec) {
                 Ok(out) if out.success => {
@@ -1475,6 +1551,11 @@ pub fn cmd_doctor(ctx: &Ctx, names: &[String]) -> AppResult<i32> {
             let auth_check = match profile.provider.as_str() {
                 "claude" => claude::check_auth(Path::new(&profile.auth_dir)),
                 "opencode" => opencode::check_auth(Path::new(&profile.auth_dir)),
+                "antigravity" => antigravity::check_auth(
+                    Path::new(&profile.auth_dir),
+                    profile.cli_path.as_deref(),
+                ),
+                "zai" => zai::check_auth(Path::new(&profile.auth_dir)),
                 _ => codex::check_auth(Path::new(&profile.auth_dir)),
             };
             match auth_check {

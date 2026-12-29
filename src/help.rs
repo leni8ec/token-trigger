@@ -123,7 +123,8 @@ Options for `set`:
 Columns:
   PROVIDER, MODEL, EFFORT, FALLBACK, SOURCE, PROFILE OVERRIDES
   SOURCE is "built-in" or "user" (a provider override set with `tt models set`).
-  Built-in defaults: codex gpt-6-luna / none, claude haiku / low, opencode opencode-go/hy4-flash / -.
+  Built-in defaults: codex gpt-6-luna / none, claude haiku / low, opencode opencode-go/hy4-flash / -,
+  antigravity gemini-3.5-flash-lite / none (experimental), zai glm-5.3-flash / - (experimental).
   OpenCode has no effort flag; its EFFORT "-" is metadata and is never passed to the CLI.
 
 Resolution (first matching value wins, resolved per field):
@@ -241,7 +242,8 @@ Trigger:
   Runs the official provider CLI in an empty temporary directory with its own auth directory,
   minimal prompt, lowest configured effort and no project rules, hooks, saved memories, MCP or saved session.
   Success requires proof of a completed billable turn (Codex: turn.completed JSONL event;
-  Claude Code: result event; OpenCode Go: step_finish JSONL event with token counters).
+  Claude Code and Z.ai: result event; OpenCode Go: step_finish JSONL event with token counters;
+  Google Antigravity: JSON usage counters).
   The session window is then re-read within the confirmation budget.
 
 Model and effort:
@@ -393,7 +395,7 @@ Example:
             "Add a profile with a managed auth folder or an optional custom auth folder.",
             r#"Usage: tt profile add <NAME> --provider <PROVIDER>
            [--auth-dir <PATH>] [--model <MODEL>] [--effort <LEVEL>]
-           [--prompt <TEXT>] [--cli-path <PATH>] [--extra-arg <ARG>]...
+           [--prompt <TEXT>] [--cli-path <PATH>] [--extra-arg <ARG>]... [--experimental]
        tt profile add <NAME> --auth-dir <PATH> [--provider <PROVIDER>] ...
 
 Managed folder (no --auth-dir):
@@ -403,6 +405,9 @@ Managed folder (no --auth-dir):
   OpenCode Go uses its own global data directory instead of a managed folder: `tt profile add NAME
   --provider opencode` discovers the existing OpenCode data folder named `opencode` (opencode.db
   or auth.json) and requires `opencode auth login` first if none is found.
+  Experimental providers require explicit --experimental:
+  antigravity uses the single global agy config folder (~/.gemini/antigravity-cli) and `agy login`;
+  zai creates a managed accounts/<name> folder where you place your Z.ai API key in api_key.
 
 Custom folder (--auth-dir <PATH>):
   ~ is expanded to an absolute path. With an existing folder and no --provider, the provider is
@@ -505,6 +510,10 @@ Rules:
   Claude Code: runs `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login`.
   OpenCode Go: runs `opencode auth login`; credentials land in the OpenCode data directory
   (opencode.db or auth.json) referenced by the profile.
+  Google Antigravity: runs `agy login` (single account managed by the official CLI keyring; the
+  profile auth_dir points at the global ~/.gemini/antigravity-cli folder).
+  Z.ai GLM Coding Plan (experimental) has no native login wrapper: place your Z.ai API key in the
+  profile's api_key file. `tt auth login` reports the path instead of running a login.
   Because login is interactive, `--json` is rejected with a usage error (run without --json).
   Usually preceded by `tt profile add my-profile --provider codex`, which creates the managed
   accounts/my-profile folder. Several accounts of one provider = several profiles with separate folders.

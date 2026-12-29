@@ -1,10 +1,12 @@
 use crate::config::{Config, Profile};
 use crate::error::{AppError, AppResult};
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 pub mod common;
 pub mod opencode;
+pub mod zai;
 
 pub const CODEX_MODEL: &str = "gpt-6-luna";
 pub const CODEX_EFFORT: &str = "none";
@@ -12,6 +14,10 @@ pub const CLAUDE_MODEL: &str = "haiku";
 pub const CLAUDE_EFFORT: &str = "low";
 pub const OPENCODE_MODEL: &str = "opencode-go/hy4-flash";
 pub const OPENCODE_EFFORT: &str = "-";
+pub const ANTIGRAVITY_MODEL: &str = "gemini-3.5-flash-lite";
+pub const ANTIGRAVITY_EFFORT: &str = "none";
+pub const ZAI_MODEL: &str = "glm-5.3-flash";
+pub const ZAI_EFFORT: &str = "-";
 
 #[derive(Debug, Clone, Copy)]
 pub struct ProviderMeta {
@@ -22,6 +28,7 @@ pub struct ProviderMeta {
     pub effort_fallback: &'static [&'static str],
     pub supports_auth_dir: bool,
     pub native_login: bool,
+    pub experimental: bool,
 }
 
 pub const CODEX_META: ProviderMeta = ProviderMeta {
@@ -32,6 +39,7 @@ pub const CODEX_META: ProviderMeta = ProviderMeta {
     effort_fallback: &["minimal", "low"],
     supports_auth_dir: true,
     native_login: true,
+    experimental: false,
 };
 
 pub const CLAUDE_META: ProviderMeta = ProviderMeta {
@@ -42,6 +50,7 @@ pub const CLAUDE_META: ProviderMeta = ProviderMeta {
     effort_fallback: &[],
     supports_auth_dir: true,
     native_login: true,
+    experimental: false,
 };
 
 pub const OPENCODE_META: ProviderMeta = ProviderMeta {
@@ -52,11 +61,40 @@ pub const OPENCODE_META: ProviderMeta = ProviderMeta {
     effort_fallback: &[],
     supports_auth_dir: true,
     native_login: true,
+    experimental: false,
+};
+
+pub const ANTIGRAVITY_META: ProviderMeta = ProviderMeta {
+    id: "antigravity",
+    display_name: "Google Antigravity",
+    default_model: ANTIGRAVITY_MODEL,
+    default_effort: ANTIGRAVITY_EFFORT,
+    effort_fallback: &["low", "medium"],
+    supports_auth_dir: true,
+    native_login: true,
+    experimental: true,
+};
+
+pub const ZAI_META: ProviderMeta = ProviderMeta {
+    id: "zai",
+    display_name: "Z.ai GLM Coding Plan",
+    default_model: ZAI_MODEL,
+    default_effort: ZAI_EFFORT,
+    effort_fallback: &[],
+    supports_auth_dir: true,
+    native_login: false,
+    experimental: true,
 };
 
 /// Provider adapters present in this build.
 pub fn all_meta() -> &'static [ProviderMeta] {
-    &[CODEX_META, CLAUDE_META, OPENCODE_META]
+    &[
+        CODEX_META,
+        CLAUDE_META,
+        OPENCODE_META,
+        ANTIGRAVITY_META,
+        ZAI_META,
+    ]
 }
 
 pub fn find_meta(id: &str) -> Option<&'static ProviderMeta> {
@@ -139,6 +177,7 @@ mod tests {
             provider: "codex".into(),
             auth_dir: "/tmp/codex".into(),
             enabled: true,
+            experimental: false,
             model: model.map(|s| s.to_string()),
             effort: effort.map(|s| s.to_string()),
             prompt: None,

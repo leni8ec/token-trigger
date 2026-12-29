@@ -24,12 +24,14 @@ TokenTrigger is one native executable, `token-trigger`, with a library core and 
         |  codex adapter       |     |  config.toml           |
         |  claude adapter      |     |  state: history, locks |
         |  opencode adapter    |     |  empty temp dirs       |
+        |  antigravity adapter |     |                        |
+        |  zai adapter         |     |                        |
         +----+------------+----+     +------------------------+
              |            |
    usage read|            |trigger (child process)
              v            v
-   provider usage API   official CLI (codex / claude / opencode)
-   or official app      with profile auth directory
+   provider usage API   official CLI (codex / claude / opencode / agy;
+   or official app      zai uses claude with Z.ai env)
    server interface
 ```
 
@@ -56,7 +58,7 @@ Only the provider adapters talk to provider-specific surfaces. The command layer
 
 Each adapter exposes the following conceptual operations through the Rust adapter trait.
 
-1. **Static description** — provider identifier, display name, directory environment variable, declared capabilities (can read usage, can trigger, trigger requires a terminal, supports plan-limited windows), built-in default model, default effort and effort fallback ladder. `tt models` renders these fields directly.
+1. **Static description** — provider identifier, display name, directory environment variable, declared capabilities (can read usage, can trigger, trigger requires a terminal, supports plan-limited windows), built-in default model, default effort, effort fallback ladder and the `experimental` flag. `tt models` renders these fields directly (JSON includes `experimental`).
 2. **Probe(profile)** — check that the CLI exists when required, auth store is readable, and settings are valid. Never billable. Used by `doctor` and before trigger.
 3. **ReadUsage(profile, auth, deadline)** — return a normalized `UsageSnapshot`. Must not create a model turn. May use the adapter's own auth refresh path under the locking rules below.
 4. **EvaluateTrigger(profile, snapshot)** — provider-specific preconditions beyond the generic guard (for example: confirm the detected window is short enough to be a rolling window; confirm a selected model exists). Returns allowed or a reason code.
@@ -70,7 +72,7 @@ Adapters return classified errors instead of strings. Any provider-specific quir
 
 Conceptual records; field names for JSON output are fixed in [CLI.md](CLI.md).
 
-**Profile** — `name`, `provider`, `auth_dir`, `enabled` (default `true`), optional `model`, `effort`, `prompt`, `cli_path`, `extra_args`.
+**Profile** — `name`, `provider`, `auth_dir`, `enabled` (default `true`), `experimental` (default `false`; config validation requires `true` for Experimental providers), optional `model`, `effort`, `prompt`, `cli_path`, `extra_args`.
 
 **UsageSnapshot** — `profile`, `provider`, `plan` (optional), `fetched_at`, `windows` keyed by kind (`session`, `weekly`, `monthly`, plus optional scoped windows such as per-model weekly), `limit_reached`, `raw_retry_after` (optional).
 
@@ -130,7 +132,7 @@ State contents: `history.jsonl` (bounded report history), `retry.json` (per-prof
 
 **Versioning and migration.** Configuration (`config.toml`), state (`state_dir`), history and timers are created directly in the documented format. Any release that changes a persisted shape must keep the `version` field, add an explicit migration before any operation that reads or writes the changed structure, preserve unknown fields where feasible, and document the migration and rollback behaviour in release notes. Users can always recover by editing or removing the configuration file or running `tt purge`; provider credential folders are never touched by TokenTrigger.
 
-**Managed account folders.** `tt profile add <name> --provider <provider>` without `--auth-dir` creates the profile's persistent auth directory under the platform data directory at `accounts/<name>` and stores its absolute path in the configuration. The official CLI writes credentials there when `tt auth login <name>` runs; TokenTrigger creates only the empty directory and never writes credential files. Profiles added with `--auth-dir` (or found by `tt scan`) keep pointing at the user's existing folder. Removing a profile never deletes its auth directory.
+**Managed account folders.** `tt profile add <name> --provider <provider>` without `--auth-dir` creates the profile's persistent auth directory under the platform data directory at `accounts/<name>` and stores its absolute path in the configuration. The official CLI writes credentials there when `tt auth login <name>` runs; TokenTrigger creates only the empty directory and never writes credential files. Profiles added with `--auth-dir` (or found by `tt scan`) keep pointing at the user's existing folder. Removing a profile never deletes its auth directory. Experimental exceptions: `antigravity` reuses the single global `~/.gemini/antigravity-cli` folder managed by `agy login`; `zai` creates the managed `accounts/<name>` folder and the user places the Z.ai API key in `<auth_dir>/api_key` (TokenTrigger only reads it at runtime). Experimental providers are not discovered by `tt scan` and require `--experimental` in `profile add`.
 
 Configuration shape:
 
@@ -164,9 +166,9 @@ provider = "claude"
 auth_dir = "~/.claude"
 ```
 
-Optional per-profile keys are listed in FR-1.2. A `[defaults]` table holds timeouts and history toggle. Trigger tuning values such as the prompt default live beside the adapter defaults in code and are overridable per profile.
+Optional per-profile keys are listed in FR-1.2. A `[defaults]` table holds timeouts and history toggle. Trigger tuning values such as the prompt default live beside the adapter defaults in code and are overridable per profile. Experimental providers require `experimental = true` on the profile (written by `tt profile add --experimental`; omitted/false in older configs remains valid for non-experimental providers).
 
-Explicit profile settings override provider-level overrides, which override provider adapter defaults. Provider overrides live in `[providers.<id>]` and are written by `tt models set` (both `model` and `effort` stored together) and removed by `tt models reset`; absence of the table means the adapter's built-in pair is used. The `[defaults]` table holds run-level settings only (timeouts, confirmation budget, history toggle). Each profile has an `enabled` flag, `true` when omitted. No command except `tt scan` reads candidate auth locations; every other command uses the configuration file only. The profile's `auth_dir` is always used explicitly, never an ambient provider variable.
+Explicit profile settings override provider-level overrides, which override provider adapter defaults. Provider overrides live in `[providers.<id>]` and are written by `tt models set` (both `model` and `effort` stored together) and removed by `tt models reset`; absence of the table means the adapter's built-in pair is used. The `[defaults]` table holds run-level settings only (timeouts, confirmation budget, history toggle). Each profile has an `enabled` flag, `true` when omitted. No command except `tt scan` reads candidate auth locations; every other command uses the configuration file only. The profile's `auth_dir` is always used explicitly, never an ambient provider variable (`antigravity` uses the global `agy` keyring instead of a directory variable; `zai` reads only its profile `api_key` file).
 
 **`tt scan`.** The scanner runs only when invoked and:
 
@@ -201,7 +203,7 @@ Explicit profile settings override provider-level overrides, which override prov
 
 ## Credential and token handling
 
-TokenTrigger does not own a credential store and does not implement its own login. It reads credentials in three ways only: through the provider's official local interface (preferred, for example Codex app-server for usage), by reading the same files the official CLI reads, or by letting the official CLI process use them through the directory environment variable.
+TokenTrigger does not own a credential store and does not implement its own login. It reads credentials in three ways only: through the provider's official local interface (preferred, for example Codex app-server for usage), by reading the same files the official CLI reads, or by letting the official CLI process use them through the directory environment variable. Experimental exceptions: Google Antigravity lets `agy` use its own OS keyring/login; Z.ai GLM reads only the user-provided `<auth_dir>/api_key` file for its profile. TokenTrigger never decrypts another application's credential store (for example ZCode's `enc:v2` credential file) and never copies credentials between directories.
 
 Rules:
 

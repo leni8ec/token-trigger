@@ -916,6 +916,7 @@ mod tests {
             provider: "codex".into(),
             auth_dir: "C:\\Users\\test\\.codex-profile".into(),
             enabled: true,
+            experimental: false,
             model: None,
             effort: None,
             prompt: None,
