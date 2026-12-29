@@ -49,7 +49,7 @@ Comparison reflects publicly documented features of comparable tools; `—` mean
 
 ### Direct download
 
-Download the archive for your platform from [GitHub Releases](https://github.com/leni8ec/token-trigger/releases/latest). Each archive contains `token-trigger` and the `tt` shim. On macOS/Linux make both executable, put the folder on `PATH`, and check `tt --version`. A `SHA256SUMS` file is attached to every release. The release workflow also builds a Debian package (`.deb`) for future tagged releases (it is not part of v0.1.1 yet); when present, install it with `sudo apt install ./token-trigger_*.deb`.
+Download the archive for your platform from [GitHub Releases](https://github.com/leni8ec/token-trigger/releases/latest). Each archive contains `token-trigger` and the `tt` shim. On macOS/Linux make both executable, put the folder on `PATH`, and check `tt --version`. A `SHA256SUMS` file and a Debian package (`.deb`) are attached to releases from v0.2.0 onward; install the Debian package with `sudo apt install ./token-trigger_*.deb`.
 
 ### Scoop (Windows)
 
