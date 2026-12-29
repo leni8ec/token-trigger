@@ -2,7 +2,7 @@
 
 > Start subscription usage windows for AI coding agents when you want — with the smallest possible request and an exact token bill.
 
-Rust CLI for **Codex**, **Claude Code** and **OpenCode Go**. Latest release: [v0.1.1](https://github.com/leni8ec/token-trigger/releases/tag/v0.1.1).
+Rust CLI for **Codex**, **Claude Code** and **OpenCode Go**.
 
 ## Problem
 
@@ -23,7 +23,7 @@ Detailed behaviour and flags: [CLI contract](docs/specs/CLI.md), [provider speci
 
 ## Why TokenTrigger
 
-Existing tools proved the individual pieces: usage dashboards, warm-up scripts, account switchers and tray monitors. TokenTrigger combines guarded triggering, minimal per-provider requests, a per-trigger token receipt, native logins and OS-native scheduling in one small cross-platform CLI.
+Existing tools cover usage dashboards, warm-up scripts, account switchers and tray monitors separately. TokenTrigger combines guarded triggering, minimal per-provider requests, a per-trigger token receipt, native logins and OS-native scheduling in one small cross-platform CLI.
 
 | Capability | token-trigger | CCLimitPing | codex-switcher | TokenTray | AI-Quota-Warmup |
 | --- | --- | --- | --- | --- | --- |
@@ -33,15 +33,15 @@ Existing tools proved the individual pieces: usage dashboards, warm-up scripts, 
 | Per-trigger token proof | Yes | Partial (local stats) | — | — | — |
 | Native OS scheduler, no daemon | Yes | Internal watcher | App timers | — | Cloud runner |
 
-Comparison is based on the [prior-art review](docs/research/prior-art.md) (2026-12-27); `—` means not present or not documented there.
+Comparison reflects publicly documented features of comparable tools; `—` means not present or not documented.
 
 ## Providers
 
 | Provider | Status | Notes |
 | --- | --- | --- |
-| OpenAI Codex | Implemented (M1) | App-server/HTTP usage read, guard, headless `codex exec` trigger, token report, live verified |
-| Claude Code | Implemented (M2, accepted) | OAuth usage endpoint, headless `claude -p` trigger, token report; live subscription verification not a gate |
-| OpenCode Go | Implemented (M3) | Rolling/weekly/monthly usage, `opencode run` trigger, token report, live verified |
+| OpenAI Codex | Supported | App-server/HTTP usage read, guard, headless `codex exec` trigger, token report |
+| Claude Code | Supported | OAuth usage endpoint, headless `claude -p` trigger, token report; file-based credentials only (macOS Keychain login is not read yet) |
+| OpenCode Go | Supported | Rolling/weekly/monthly usage, `opencode run` trigger, token report |
 | Google Antigravity, Z.ai GLM Coding Plan | Candidates | Need live account verification before implementation |
 | Cursor, GitHub Copilot, Grok Build | Not planned | Fixed pools; a first request does not start a new allowance |
 
@@ -49,7 +49,7 @@ Comparison is based on the [prior-art review](docs/research/prior-art.md) (2026-
 
 ### Direct download
 
-Download the archive for your platform from [GitHub Releases](https://github.com/leni8ec/token-trigger/releases/latest). Each archive contains `token-trigger` and the `tt` shim. On macOS/Linux make both executable, put the folder on `PATH`, and check `tt --version`. A `SHA256SUMS` file is attached to every release if you want to verify the download.
+Download the archive for your platform from [GitHub Releases](https://github.com/leni8ec/token-trigger/releases/latest). Each archive contains `token-trigger` and the `tt` shim. On macOS/Linux make both executable, put the folder on `PATH`, and check `tt --version`. A `SHA256SUMS` file and Debian package (`.deb`) are attached to every release if you want to verify the download or install with `sudo apt install ./token-trigger_*.deb`.
 
 ### Scoop (Windows)
 
@@ -58,7 +58,7 @@ scoop bucket add token-trigger https://github.com/leni8ec/token-trigger
 scoop install token-trigger
 ```
 
-The manifest lives at [bucket/token-trigger.json](bucket/token-trigger.json). It can also be installed directly from its raw URL with `scoop install`.
+The manifest lives at [bucket/token-trigger.json](bucket/token-trigger.json). The release pipeline updates its version, URL and SHA-256 automatically.
 
 ### Build from source
 
@@ -66,12 +66,16 @@ Requires a stable Rust toolchain and a C compiler/linker for the target (MinGW o
 
 ```sh
 cargo build --release
-# binaries: build/release/token-trigger and the tt shim
 ```
 
-Cargo output goes to `build/` (configured in `.cargo/config.toml`; Rust's default is `target/`). Both directories are ignored by Git. `cargo install --path .` is also supported.
+Cargo uses its standard `target/` directory:
 
-Possible future channels (Homebrew tap/core, Debian/Ubuntu APT packages, crates.io) are assessed in [distribution research](docs/research/distribution.md).
+- Windows host: `target\release\token-trigger.exe` and `target\release\tt.exe`
+- Linux/macOS host: `target/release/token-trigger` and `target/release/tt`
+- Debug builds use `target/debug` instead of `target/release`
+- Cross or explicit `--target <triple>` builds use `target/<triple>/release`
+
+`cargo install --path .` installs both binaries into Cargo's bin directory (usually `~/.cargo/bin`).
 
 ## Quick start
 
@@ -91,13 +95,11 @@ All commands, output shapes and exit codes are in [docs/specs/CLI.md](docs/specs
 ## Documentation
 
 - [Requirements](docs/specs/REQUIREMENTS.md) · [Architecture](docs/specs/ARCHITECTURE.md) · [CLI](docs/specs/CLI.md) · [Providers](docs/specs/PROVIDERS.md)
-- [Provider research](docs/research/providers.md) · [Prior art](docs/research/prior-art.md) · [Distribution research](docs/research/distribution.md)
-- [Foundation plan](docs/initiatives/0001-foundation/PLAN.md) · [Live verification report](docs/reports/2026-12-28-live-verification.md) · [Releases](docs/releases/v0.1.1.md)
-- [Documentation index](docs/INDEX.md)
 
-## Main limitation
+## Known limitations
 
-Usage endpoints and CLI flags are internal surfaces that change without notice. Adapters fail closed: if usage cannot be read or parsed, no trigger is sent.
+- Usage endpoints and CLI flags are internal surfaces that change without notice. Adapters fail closed: if usage cannot be read or parsed, no trigger is sent.
+- Claude Code on macOS may store its login only in the system Keychain; TokenTrigger currently reads only `<config_dir>/.credentials.json`, so such profiles report missing credentials until the Keychain reader is implemented.
 
 ## License
 

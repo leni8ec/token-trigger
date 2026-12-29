@@ -36,8 +36,8 @@ jobs:
           mkdir -p "dist/${name}" release
           case "${RUNNER_OS}" in
             Windows)
-              cp build/release/token-trigger.exe "dist/${name}/"
-              cp build/release/tt.exe "dist/${name}/"
+              cp target/release/token-trigger.exe "dist/${name}/"
+              cp target/release/tt.exe "dist/${name}/"
               cp README.md "dist/${name}/"
               cp LICENSE "dist/${name}/"
               cp "docs/releases/v${version}.md" "dist/${name}/RELEASE_NOTES.md"
@@ -45,8 +45,8 @@ jobs:
               cp "dist/${name}.zip" "release/${name}.zip"
               ;;
             *)
-              cp build/release/token-trigger "dist/${name}/"
-              cp build/release/tt "dist/${name}/"
+              cp target/release/token-trigger "dist/${name}/"
+              cp target/release/tt "dist/${name}/"
               cp README.md "dist/${name}/"
               cp LICENSE "dist/${name}/"
               cp "docs/releases/v${version}.md" "dist/${name}/RELEASE_NOTES.md"
@@ -55,6 +55,13 @@ jobs:
               ;;
           esac
           ls -lh release
+      - name: Build Debian package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          bash scripts/build-deb.sh "${version}" target/release release
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: package-${{ matrix.os }}
@@ -76,7 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           cd artifacts
-          find . -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' \) -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+          find . -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' \) -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
           cat SHA256SUMS
       - name: Publish GitHub release
         env:
@@ -88,3 +95,72 @@ jobs:
             --title "token-trigger ${GITHUB_REF_NAME}" \
             --notes-file "docs/releases/v${version}.md" \
             --verify-tag
+      - name: Update Scoop manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git checkout -B main origin/main
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          windows_zip="artifacts/token-trigger-v${version}-x86_64-pc-windows-msvc.zip"
+          hash=$(sha256sum "${windows_zip}" | cut -d' ' -f1)
+          python3 scripts/update_scoop_manifest.py bucket/token-trigger.json "${version}" "${hash}"
+          if git diff --quiet -- bucket/token-trigger.json; then
+            echo "Scoop manifest already up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bucket/token-trigger.json
+          git commit -m "chore(release): update Scoop manifest for v${version} [skip ci]"
+          git push origin main
+      - name: Update Homebrew tap formula
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${HOMEBREW_TAP_TOKEN}" ]]; then
+            echo "::notice::HOMEBREW_TAP_TOKEN is not configured; skipping Homebrew tap update"
+            exit 0
+          fi
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          macos_tar="artifacts/token-trigger-v${version}-aarch64-apple-darwin.tar.gz"
+          linux_tar="artifacts/token-trigger-v${version}-x86_64-unknown-linux-gnu.tar.gz"
+          macos_sha=$(sha256sum "${macos_tar}" | cut -d' ' -f1)
+          linux_sha=$(sha256sum "${linux_tar}" | cut -d' ' -f1)
+          formula="$(mktemp)"
+          python3 scripts/update_homebrew_formula.py "${version}" "${macos_sha}" "${linux_sha}" > "${formula}"
+          tap_dir="$(mktemp -d)"
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/leni8ec/homebrew-tap.git" "${tap_dir}"
+          mkdir -p "${tap_dir}/Formula"
+          cp "${formula}" "${tap_dir}/Formula/token-trigger.rb"
+          cd "${tap_dir}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/token-trigger.rb
+          if git diff --cached --quiet; then
+            echo "Homebrew formula already up to date"
+            exit 0
+          fi
+          git commit -m "chore: update token-trigger to v${version}"
+          git push
+
+  publish-crates:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CARGO_REGISTRY_TOKEN}" ]; then
+            echo "::notice::CARGO_REGISTRY_TOKEN is not configured; skipping crates.io publish"
+            exit 0
+          fi
+          cargo publish --locked

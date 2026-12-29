@@ -54,7 +54,7 @@ Only the provider adapters talk to provider-specific surfaces. The command layer
 
 ## Provider adapter contract
 
-Each adapter exposes the following conceptual operations. Exact Rust or Go signatures are decided with the implementation language.
+Each adapter exposes the following conceptual operations through the Rust adapter trait.
 
 1. **Static description** — provider identifier, display name, directory environment variable, declared capabilities (can read usage, can trigger, trigger requires a terminal, supports plan-limited windows), built-in default model, default effort and effort fallback ladder. `tt models` renders these fields directly.
 2. **Probe(profile)** — check that the CLI exists when required, auth store is readable, and settings are valid. Never billable. Used by `doctor` and before trigger.
@@ -128,7 +128,7 @@ Configuration and state follow platform conventions through a directories librar
 
 State contents: `history.jsonl` (bounded report history), `retry.json` (per-profile retry times from rate-limit responses), `schedules.json` (persistent per-profile timers: id, profile, kind `once`/`daily`/`every`, original spec, next firing time UTC, effective period for `every`) and `locks/` (per-auth-directory refresh locks, per-profile trigger locks used by concurrent scheduled firings). Temporary trigger directories live under the OS temporary directory and are removed after each run.
 
-**Versioning and migration.** v0.1.0 is the first release, so no migration step is needed: configuration (`config.toml`), state (`state_dir`), history, and timers are created directly in the documented format and there is no earlier TokenTrigger format to import. Future releases that change a persisted shape must keep the `version` field, add an explicit migration before any operation that writes or reads the changed structure, preserve unknown fields where feasible, and document the migration and rollback behavior in release notes. Users can always recover by editing or removing the configuration file or running `tt purge`; provider credential folders are never touched by TokenTrigger.
+**Versioning and migration.** Configuration (`config.toml`), state (`state_dir`), history and timers are created directly in the documented format. Any release that changes a persisted shape must keep the `version` field, add an explicit migration before any operation that reads or writes the changed structure, preserve unknown fields where feasible, and document the migration and rollback behaviour in release notes. Users can always recover by editing or removing the configuration file or running `tt purge`; provider credential folders are never touched by TokenTrigger.
 
 **Managed account folders.** `tt profile add <name> --provider <provider>` without `--auth-dir` creates the profile's persistent auth directory under the platform data directory at `accounts/<name>` and stores its absolute path in the configuration. The official CLI writes credentials there when `tt auth login <name>` runs; TokenTrigger creates only the empty directory and never writes credential files. Profiles added with `--auth-dir` (or found by `tt scan`) keep pointing at the user's existing folder. Removing a profile never deletes its auth directory.
 
@@ -208,7 +208,7 @@ Rules:
 - **Read, do not copy.** Auth files stay in the provider directory. TokenTrigger never writes a copy into its config, state, history, logs or temp directories.
 - **Prefer the official owner of refresh.** Where the provider ships a local interface that returns usage using its own auth stack, use it; this avoids racing the official CLI on rotating refresh tokens.
 - **Write-back when unavoidable.** When a direct refresh must be performed (Claude usage today), take an exclusive lock for the auth directory, re-read the store before refresh, send the refresh with the provider's public client identifier, write rotated tokens atomically back to the original store preserving unknown fields, and release the lock. If the store changed during the request, do not overwrite blindly.
-- **macOS Keychain.** Claude Code stores credentials in the login Keychain on macOS by default, with a service name that depends on whether `CLAUDE_CONFIG_DIR` is custom. Reading uses the system `security` tool; writing back updates the same item, preserving the account attribute. If Keychain access is denied, fall back only to the documented file store and report the limitation.
+- **macOS Keychain (known limitation).** Claude Code stores credentials in the login Keychain on macOS by default, with a service name that depends on whether `CLAUDE_CONFIG_DIR` is custom. TokenTrigger currently reads and refreshes only the documented file store `<config_dir>/.credentials.json`; a Claude profile whose login exists only in the Keychain is reported as missing credentials with this limitation. Reading and updating the Keychain through the system `security` tool is a tracked follow-up, not implemented behaviour.
 - **Redaction.** Before including provider stderr or error text in output, strip bearer tokens, long base64/hex-like strings and cookie values. Never print authorization headers.
 - **File permissions.** Created state files use user-only permissions on Unix. TokenTrigger checks auth directories for existence and readability but never changes their permissions.
 
@@ -245,7 +245,7 @@ A trigger is a synthetic request and must behave like one:
 
 ### Accepted
 
-- **Rust is the implementation language** (decided 2026-12-27). One native executable with a UI-agnostic core, strong adapter typing and `portable-pty` available if the Claude interactive trigger is needed; see the rationale below.
+- **Rust is the implementation language.** One native executable with a UI-agnostic core, strong adapter typing and `portable-pty` available if the Claude interactive trigger is needed; see the rationale below.
 - **Official CLI for triggers.** Provider terms, billing classification and tokenisation belong to the official client; TokenTrigger orchestrates it. Direct provider HTTP calls are not used as a trigger path.
 - **Auth directory as the profile identity.** Matches how Codex (`CODEX_HOME`) and Claude Code (`CLAUDE_CONFIG_DIR`) isolate accounts, including T3 Code account folders, without copying credentials. Configuration stores only the directory path; credentials stay in the provider's store and are read at runtime.
 - **No standalone authentication.** TokenTrigger does not implement its own OAuth login or token vault. A profile points at an existing auth directory, and creating a new login delegates to the provider's official CLI with that directory variable set.
@@ -269,9 +269,9 @@ A trigger is a synthetic request and must behave like one:
 
 ### Decision: implementation language
 
-**Rust** was chosen by the project owner on 2026-12-27. Rust gives a small native executable, strong types for the provider adapter contract, mature crates for the needed pieces (`clap`, `reqwest`, `serde`/`toml`, `keyring`, `portable-pty` for Unix PTY and Windows ConPTY, `tray-icon` or Tauri later) and lets the trigger, guard and report logic be unit-tested without a runtime. The cost is longer compile cycles and a steeper contribution barrier, accepted for a long-lived local tool.
+**Rust** gives a small native executable, strong types for the provider adapter contract, mature crates for the needed pieces (`clap`, `reqwest`, `serde`/`toml`, `portable-pty` for Unix PTY and Windows ConPTY, `tray-icon` or Tauri later) and lets the trigger, guard and report logic be unit-tested without a runtime. The cost is longer compile cycles and a steeper contribution barrier, accepted for a long-lived local tool.
 
-Alternatives considered and not chosen: **Go** (fast builds and simple cross-compilation, but Windows ConPTY needs a third-party terminal package and the tray story is less uniform) and **TypeScript with Bun** (fast iteration, but a larger distribution and weaker PTY/keychain fit for a single executable). The decision is recorded in the [foundation plan](../initiatives/0001-foundation/PLAN.md#decisions).
+Alternatives considered and not chosen: **Go** (fast builds and simple cross-compilation, but Windows ConPTY needs a third-party terminal package and the tray story is less uniform) and **TypeScript with Bun** (fast iteration, but a larger distribution and weaker PTY/keychain fit for a single executable).
 
 ## Extensibility: watcher and tray
 
@@ -282,4 +282,3 @@ A future `watch` loop periodically reads usage for enabled profiles, wait until 
 - [Requirements](REQUIREMENTS.md)
 - [CLI contract](CLI.md)
 - [Provider specifications](PROVIDERS.md)
-- [Provider research](../research/providers.md)

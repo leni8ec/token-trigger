@@ -1,12 +1,12 @@
 # Provider specifications
 
-This document defines what each provider adapter must read, check, run and report. Evidence and source links for the claims here are collected in the [provider landscape research](../research/providers.md). Provider ordering and delivery stages are in the [foundation plan](../initiatives/0001-foundation/PLAN.md). Angle-bracket tokens in command examples are placeholders; replace them including the brackets.
+This document defines what each provider adapter must read, check, run and report. Angle-bracket tokens in command examples are placeholders; replace them including the brackets.
 
 ## Status levels
 
 | Status       | Meaning                                                                                       |
 | ------------ | --------------------------------------------------------------------------------------------- |
-| Target       | Specified here and scheduled in the current plan; acceptance scenarios apply                  |
+| Supported    | Implemented and exposed as a trigger target                                                   |
 | Candidate    | Plausible fit, mechanism not yet verified; not exposed as a trigger target                    |
 | Experimental | Implemented behind an explicit per-profile opt-in because it relies on undocumented behavior  |
 | Excluded     | Does not benefit from a first-request trigger (fixed reset period, not anchored by a request) |
@@ -15,9 +15,9 @@ This document defines what each provider adapter must read, check, run and repor
 
 | Provider                    | Status                          | Auth directory                                                    | Usage read (zero-quota)                                                                        | Trigger path                                                                                                   | Rolling window(s)                                              |
 | --------------------------- | ------------------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| OpenAI Codex                | Target, M1                      | `CODEX_HOME` (default `~/.codex`)                                 | Codex app-server `account/rateLimits/read`; fallback HTTP `chatgpt.com/backend-api/wham/usage` | `codex exec` headless, ephemeral, JSONL                                                                        | Session window where the plan has one; weekly                  |
-| Claude Code                 | Implemented (accepted)          | `CLAUDE_CONFIG_DIR` (default `~/.claude`); file-based credentials | HTTP `api.anthropic.com/api/oauth/usage`                                                       | Official Claude Code CLI only: headless print with `stream-json`                                               | Five-hour session and weekly on Pro/Max; Ultra has weekly only |
-| OpenCode Go                 | Implemented                     | OpenCode data dir named `opencode` (`opencode.db` or `auth.json`) | HTTP `opencode.ai/zen/go/v1/usage`                                                             | `opencode run --standalone --format json --archived` (official CLI)                                           | Rolling 5h (`session`), weekly, monthly                        |
+| OpenAI Codex                | Supported                       | `CODEX_HOME` (default `~/.codex`)                                 | Codex app-server `account/rateLimits/read`; fallback HTTP `chatgpt.com/backend-api/wham/usage` | `codex exec` headless, ephemeral, JSONL                                                                        | Session window where the plan has one; weekly                  |
+| Claude Code                 | Supported                       | `CLAUDE_CONFIG_DIR` (default `~/.claude`); file-based credentials | HTTP `api.anthropic.com/api/oauth/usage`                                                       | Official Claude Code CLI only: headless print with `stream-json`                                               | Five-hour session and weekly on Pro/Max; Ultra has weekly only |
+| OpenCode Go                 | Supported                       | OpenCode data dir named `opencode` (`opencode.db` or `auth.json`) | HTTP `opencode.ai/zen/go/v1/usage`                                                             | `opencode run --standalone --format json --archived` (official CLI)                                           | Rolling 5h (`session`), weekly, monthly                        |
 | Google Antigravity (Gemini) | Candidate                       | Antigravity sign-in, managed by `agy`                             | Through `agy` CLI                                                                              | `agy` headless mode                                                                                            | 5h and weekly (Gemini pool and Claude/GPT pool)                |
 | Z.ai GLM Coding Plan        | Candidate                       | Provider-specific client login                                    | Community HUDs exist; endpoint to verify                                                       | To investigate                                                                                                 | 5h prompt window reported by community tools                   |
 | Cursor                      | Excluded                        | Cursor app                                                        | Billing-month usage                                                                            | Not applicable                                                                                                 | Fixed monthly cycle                                            |
@@ -30,9 +30,9 @@ The lightest model and the lowest reasoning level are fixed per provider in the 
 
 | Provider                | Built-in default model                           | Built-in default effort                                                          | Notes                                                                                                                                                                                            |
 | ----------------------- | ------------------------------------------------ | -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| OpenAI Codex            | `gpt-6-luna`                                     | `none` (off), then `minimal`, then `low` if the model/CLI does not accept `none` | Model name from the initial project notes; exact availability and the `none` level are verified on codex-cli 0.180.0 in M1 and the constant is updated with a release if the provider changes it |
-| Claude Code             | `haiku` alias                                    | `low`                                                                            | The alias follows the current lightest Haiku automatically; Claude Code 2.1.358 exposes `--effort` values `low`, `medium`, `high`, `xhigh`, `max` and no off level, so `low` is the floor        |
-| OpenCode Go             | `opencode-go/hy4-flash`                          | `-` (no effort flag)                                                             | "Hy4 Flash" resolved to the OpenCode CLI model id `opencode-go/hy4-flash` on opencode v2.6.7; the CLI has no reasoning-effort flag, so `-` is metadata only and is omitted from the trigger command |
+| OpenAI Codex            | `gpt-6-luna`                                     | `none` (off), then `minimal`, then `low` if the model/CLI does not accept `none` | Verified against codex-cli 0.180.0; the constant is updated with a release if the provider changes it |
+| Claude Code             | `haiku` alias                                    | `low`                                                                            | The alias follows the current lightest Haiku automatically; Claude Code exposes `--effort` values `low`, `medium`, `high`, `xhigh`, `max` and no off level, so `low` is the floor        |
+| OpenCode Go             | `opencode-go/hy4-flash`                          | `-` (no effort flag)                                                             | The CLI has no reasoning-effort flag, so `-` is metadata only and is omitted from the trigger command |
 
 **Resolution.** Model and effort are resolved independently per field, first matching value wins:
 
@@ -55,7 +55,7 @@ Every adapter must provide the operations defined in [ARCHITECTURE.md](ARCHITECT
 
 ---
 
-## OpenAI Codex (M1 target)
+## OpenAI Codex (supported)
 
 ### Auth
 
@@ -68,7 +68,7 @@ Every adapter must provide the operations defined in [ARCHITECTURE.md](ARCHITECT
 
 Two sources, in preference order:
 
-1. **`codex app-server` JSON-RPC `account/rateLimits/read`** (preferred). Spawn `codex app-server` with the profile's `CODEX_HOME`, perform the `initialize` / `initialized` handshake, call the method, read the result, close stdin and wait for exit. This uses Codex's own account stack, including token refresh and backend origin, and avoids racing the CLI on refresh tokens. Exact response field names must be confirmed against the installed version during M1.
+1. **`codex app-server` JSON-RPC `account/rateLimits/read`** (preferred). Spawn `codex app-server` with the profile's `CODEX_HOME`, perform the `initialize` / `initialized` handshake, call the method, read the result, close stdin and wait for exit. This uses Codex's own account stack, including token refresh and backend origin, and avoids racing the CLI on refresh tokens. Response field names follow the installed version; optional fields are tolerated as described below.
 2. **HTTP `GET https://chatgpt.com/backend-api/wham/usage`** (fallback when the app-server or method is unavailable). Headers: `Authorization: Bearer <access_token>`, `ChatGPT-Account-Id: <account_id>` from `auth.json`, an Accept header and a Codex-compatible User-Agent. This endpoint is unofficial and may change. On 401 the adapter refreshes once using the official refresh-token grant with Codex's public OAuth client and writes the rotated tokens back atomically under the auth-directory lock, preserving `id_token` and unknown fields as observed in community implementations.
 
 Normalization from the HTTP payload (observed community schema):
@@ -114,13 +114,13 @@ Token accounting:
 - `output = usage.output_tokens`
 - `total = input + output`
 
-Expected cost: the initial TokenTrigger measurement, using `gpt-6-luna` at effort `none`, recorded about 11,850 input tokens per trigger, of which about 6,270 came from cache and about 5,550 were uncached, plus about 8 output tokens. Most of the input is server-side system prompt and built-in tool schemas added for ChatGPT-authenticated requests and cannot be removed by client flags. Treat these numbers as the expected order of magnitude and verify per model, CLI version and plan; the report records the actual values every time.
+Expected cost: with `gpt-6-luna` at effort `none`, a trigger spends roughly 11,000-12,000 input tokens, usually mostly cached, plus about 10 output tokens. Most of the input is server-side system prompt and built-in tool schemas added for ChatGPT-authenticated requests and cannot be removed by client flags. Treat these numbers as an order of magnitude; the report records the actual values every time.
 
 ### Confirmation
 
 After proof, re-read usage via the same source until the session window is anchored (bounded budget, default 15 seconds). If proof exists but the window never anchors, report `unconfirmed`.
 
-### Reset credits (not in M1)
+### Reset credits (not part of the trigger flow)
 
 Codex also exposes banked limit reset credits (usage response inline count, HTTP `GET /backend-api/wham/rate-limit-reset-credits`, consume endpoint, and an app-server consume method). Listing them is read-only and may be added to status later. Spending a credit is an explicit destructive action and is not part of the trigger flow.
 
@@ -131,9 +131,10 @@ Codex also exposes banked limit reset credits (usage response inline count, HTTP
 ### Auth
 
 - Config directory: `CLAUDE_CONFIG_DIR` if set, otherwise `~/.claude`. This is Anthropic's documented mechanism for using several accounts. Each directory holds its own login and settings. The global config file is `~/.claude.json`, or `.claude.json` inside `CLAUDE_CONFIG_DIR` when the variable is set.
-- Credentials: on Linux and Windows, `<config_dir>/.credentials.json` (mode 0600) containing `claudeAiOauth.accessToken`, `refreshToken`, `expiresAt` and related fields. On macOS the same JSON is stored in the login Keychain under service `Claude Code-credentials` (a per-directory item with a hashed suffix when `CLAUDE_CONFIG_DIR` is custom), with the file as fallback when the Keychain is unavailable. This layout is observed from community implementations and Anthropic's troubleshooting docs, not a public API.
+- Credentials: TokenTrigger reads `<config_dir>/.credentials.json` (mode 0600) containing `claudeAiOauth.accessToken`, `refreshToken`, `expiresAt` and related fields. This file layout is observed from community implementations and Anthropic's troubleshooting docs, not a public API.
+- **macOS Keychain limitation:** on macOS, Claude Code stores credentials in the login Keychain by default (a per-directory item with a hashed suffix when `CLAUDE_CONFIG_DIR` is custom), with the file as fallback when the Keychain is unavailable. TokenTrigger does not read or write the Keychain yet; a profile whose login exists only in the Keychain is reported as missing credentials. Reading through the system `security` tool is a tracked follow-up, not implemented behaviour.
 - Login delegation: `CLAUDE_CONFIG_DIR=<dir> claude auth login`.
-- Access tokens are refreshed with `POST https://platform.claude.com/v1/oauth/token`, `grant_type=refresh_token`, Claude Code's public client id as observed in community source, and rotated tokens are written back to the same store. Verify both endpoint and client id in M2 before implementation; this is the main reason the lock and atomic write-back rules in [ARCHITECTURE.md](ARCHITECTURE.md#credential-and-token-handling) matter.
+- Access tokens are refreshed with `POST https://platform.claude.com/v1/oauth/token`, `grant_type=refresh_token`, Claude Code's public client id as observed in community source, and rotated tokens are written back to the same store. The lock and atomic write-back rules in [ARCHITECTURE.md](ARCHITECTURE.md#credential-and-token-handling) apply.
 
 ### Usage read
 
@@ -147,26 +148,25 @@ Plan shape: Pro and Max plans have a five-hour session limit and a weekly limit;
 
 ### Trigger: official CLI only
 
-Chosen approach (decided 2026-12-27): TokenTrigger triggers Claude through the official Claude Code CLI and never calls Anthropic's model API directly. A direct `POST /v1/messages` with a subscription OAuth token is rejected: it uses consumer credentials outside the official client, relies on undocumented headers and carries terms-of-service and breakage risk. There is no per-profile trigger-mode switch; the adapter owns one mechanism.
+Chosen approach: TokenTrigger triggers Claude through the official Claude Code CLI and never calls Anthropic's model API directly. A direct `POST /v1/messages` with a subscription OAuth token is rejected: it uses consumer credentials outside the official client, relies on undocumented headers and carries terms-of-service and breakage risk. There is no per-profile trigger-mode switch; the adapter owns one mechanism.
 
-Billing classification depends on how the CLI is invoked, so M2 starts with a short live check on a real Pro or Max account, in this order:
+The implemented trigger is headless print mode:
 
-1. **Headless print mode first.** It is the simplest, cross-platform and least invasive option:
-   ```text
-   claude -p "." --output-format stream-json --verbose --no-session-persistence \
-     --strict-mcp-config --tools "" --model haiku --effort low \
-     --settings '{"disableAllHooks":true,"promptSuggestionEnabled":false}'
-   ```
-   with `CLAUDE_CONFIG_DIR` set, `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`, `CLAUDE_CODE_SKIP_PROMPT_HISTORY=1`, a fresh empty temp directory, closed stdin and a timeout. `stream-json` with `--verbose` exposes the `result` event with usage and `rate_limit_event` with the unified five-hour reset time. Do not pass `--bare`: Anthropic documents that bare mode does not use the claude.ai subscription login and that it will become the default for `-p` in a future release. A community CI warm-up updated 2026-12-04 uses exactly `claude -p "hi" --model haiku --output-format stream-json --verbose` with `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` and reads `unifiedWindows.five_hour.resetsAt` from `rate_limit_event`; however, that token differs from a normal directory login. During the M2 check, with the profile's existing login, confirm that the request appears in `/usage` and that our own usage read changes the five-hour window from idle to anchored. If it does, this is the single implemented trigger and no PTY code is written.
-2. **Interactive PTY session, only if headless does not anchor the subscription window.** Community evidence (`CCLimitPing`, December 2026) reports that print mode is billed through Agent SDK/API credits rather than subscription limits and drives an interactive session instead. That fallback spawns an interactive Claude Code session through a real pseudo-terminal (ConPTY on Windows), submits a one-character prompt, waits for the reply, terminates the session and deletes its transcript file under `<config_dir>/projects/*/<session-id>.jsonl` together with the sidecar directory. It uses a fresh session UUID, disables hooks and prompt suggestions in settings, passes `--strict-mcp-config` and `--tools ""`, prefers a directory already trusted by Claude Code without project settings (or the empty temp directory when acceptable), and reads token counters from the CLI's output. It costs more tokens than headless and is more fragile, which is why it is the fallback rather than the starting point.
+```text
+claude -p "." --output-format stream-json --verbose --no-session-persistence \
+  --strict-mcp-config --tools "" --model haiku --effort low \
+  --settings '{"disableAllHooks":true,"promptSuggestionEnabled":false}'
+```
 
-M2 acceptance requires whichever mechanism succeeds to anchor the five-hour subscription window and match the reported token counters to the CLI's usage. The result of the live check and the selected mechanism are recorded in a dated report and reflected in this section.
+It runs with `CLAUDE_CONFIG_DIR` set, `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`, `CLAUDE_CODE_SKIP_PROMPT_HISTORY=1`, a fresh empty temp directory, closed stdin and a timeout. `stream-json` with `--verbose` exposes the `result` event with usage and `rate_limit_event` with the unified five-hour reset time. Do not pass `--bare`: Anthropic documents that bare mode does not use the claude.ai subscription login and that it will become the default for `-p` in a future release. The tool's automated verification is offline; live subscription verification is not a release gate.
+
+An interactive PTY fallback (spawning a real pseudo-terminal, submitting a one-character prompt, terminating the session and removing its transcript) is a documented follow-up, not implemented. It would use a fresh session UUID, disable hooks and prompt suggestions, pass `--strict-mcp-config` and `--tools ""`, and read token counters from output.
 
 Token accounting for Claude:
 
 - From headless JSON output, usage comes from the final result or assistant usage records: `input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens`.
 - Anthropic counts `input_tokens` as uncached input excluding tokens read from or written to cache. Normalize: `cached_input = cache_read_input_tokens`; `uncached_input = input_tokens + cache_creation_input_tokens`; `input = cached_input + uncached_input`; `output = output_tokens`; `total = input + output`. The cache-write portion is also reported in the human detail when non-zero.
-- Interactive mode may emit multiple assistant usage records; use the final accumulated usage reported by the session, not a sum of overlapping records. Verify against the CLI's own `/usage` or transcript totals during M2.
+- If interactive mode is added later and emits multiple assistant usage records, use the final accumulated usage reported by the session, not a sum of overlapping records.
 
 ---
 
@@ -181,7 +181,7 @@ Token accounting for Claude:
 
 ### Usage read
 
-`GET https://opencode.ai/zen/go/v1/usage` with `Authorization: Bearer <credential>` and `Accept: application/json`. Response observed live on 2026-12-28:
+`GET https://opencode.ai/zen/go/v1/usage` with `Authorization: Bearer <credential>` and `Accept: application/json`. Response shape (example values):
 
 ```json
 {"usage":{
@@ -192,7 +192,7 @@ Token accounting for Claude:
 ```
 
 - Normalization: `rolling` becomes `session` with 18,000 s, `weekly` becomes `weekly` with 604,800 s, and `monthly` becomes `monthly` with 2,592,000 s (30 days). At least one recognizable window is required; missing windows are omitted.
-- Anchoring: a window is anchored when `percent > 0` or a `resetsAt` timestamp is still in the future; a zero-percent window without a future reset is idle. Live observation confirmed the active case; an idle OpenCode payload has not been captured yet (the test window was active), so this is the one OpenCode rule waiting for an idle-window live check. `resetsAt` is exposed only for anchored windows.
+- Anchoring: a window is anchored when `percent > 0` or a `resetsAt` timestamp is still in the future; a zero-percent window without a future reset is idle. An idle payload is expected to report zero percent with no future reset; the adapter handles both anchored and idle shapes. `resetsAt` is exposed only for anchored windows.
 - `limit_reached` is true when any reported window reports 100% or more.
 - Candidate loop: a `401` credential is skipped and the next candidate is tried; `403` with `error.type == "EntitlementError"` marks an account without a Go subscription and tries the next candidate (all unentitled → `subscription_required`); other HTTP errors fail closed (`usage_http`, `rate_limited`, `network`).
 
@@ -206,7 +206,7 @@ Rules and rationale:
 
 - `--standalone` uses a private server for the run; `--format json` emits JSONL events; `--archived` keeps the synthetic session out of session lists; `--title token-trigger` labels it. The run happens in a fresh empty temporary directory with the shared timeout.
 - Child environment is sanitized (`clear_env`): only standard system variables (`PATH`, `HOME`/`USERPROFILE`, `APPDATA`/`LOCALAPPDATA`, `TEMP`/`TMP`, locale/proxy/TLS variables), the user's XDG directories and `OPENCODE_CONFIG_CONTENT` are passed. `XDG_DATA_HOME` is set to the parent of the profile's `opencode` data folder so the CLI uses that profile's credentials; `OPENCODE_GO_API_KEY` and other ambient provider keys are not inherited. The user's XDG/OpenCode configuration remains available; project configuration cannot load because the cwd is empty.
-- Model: resolved profile → provider override → built-in `opencode-go/hy4-flash`. No effort flag is passed (the CLI has none). Prompt: profile prompt or the adapter default `Reply with exactly: ok. Do not use any tools.` (an exploratory `"."` prompt caused tool calls and was rejected during verification).
+- Model: resolved profile → provider override → built-in `opencode-go/hy4-flash`. No effort flag is passed (the CLI has none). Prompt: profile prompt or the adapter default `Reply with exactly: ok. Do not use any tools.`
 - Proof: a JSONL `step_finish` event (part type `step-finish`) carrying `tokens`. The reply is the text of the last `text` event. An `error` event or process failure fails the trigger.
 
 Token accounting (OpenCode reports cache separately from input):
@@ -217,11 +217,11 @@ Token accounting (OpenCode reports cache separately from input):
 - `output = tokens.output + tokens.reasoning`
 - `total = input + output`
 
-Live trigger measurement on 2026-12-28 (opencode v2.6.7, model `opencode-go/hy4-flash`): reply `ok`, evidence `step_finish`, input 12,336 (cached 8,192, uncached 4,144), output 26 (including reasoning), total 12,362, duration ~9.5 s. The earlier manual probe reported input 11,032 (cached 1,280, uncached 9,752), output 3 + reasoning 68, cost 0. Cache hit rate varies per run; the report records actual numbers.
+Typical trigger cost (model `opencode-go/hy4-flash`): reply `ok`, evidence `step_finish`, roughly 11,000-13,000 input tokens (mostly cached) and 3-70 output tokens including reasoning, around 10 seconds. Cache hit rate varies per run; the report records actual numbers.
 
 ### Confirmation
 
-After proof, re-read usage until the rolling session window is anchored (bounded budget, default 15 seconds). When the trigger runs while the rolling window is already active the guard skips the request; the live confirmation is pending the next idle rolling window.
+After proof, re-read usage until the rolling session window is anchored (bounded budget, default 15 seconds). If the rolling window is already active, the guard skips the request.
 
 ---
 
@@ -234,12 +234,12 @@ Candidates are recorded so the adapter shape and roadmap account for them, not a
 - Windows: 5-hour and weekly limits for Gemini models, and separate pooling for Claude and GPT models inside Antigravity. Evidence: two community desktop tools that read limits and offer warm-up.
 - Mechanism: limits and warm-up are read and triggered through Google's `agy` CLI, which manages its own sign-in. Headless mode is documented by Google for programmatic use.
 - Open questions: exact `agy` invocation for a minimal Gemini request, parsing of its limit output, availability on all three platforms, and whether other pools share the same window start.
-- Local spike (2026-12-28): `agy` 1.6.4 is installed on Windows and its help exposes `usage --json`, `models` and headless print flags (`-p`, `--model`, `--mode`, `--settings`, `--print-timeout`, `--output-format json`). The machine is not signed in, so the usage JSON shape and trigger output remain unverified and no adapter is implemented yet.
+- Current evidence: the `agy` CLI exposes `usage --json`, `models` and headless print flags (`-p`, `--model`, `--mode`, `--settings`, `--print-timeout`, `--output-format json`), but its usage JSON shape and trigger output remain unverified until a signed-in live check; no adapter is implemented yet.
 - Why candidate: official CLI exposes both reading and triggering; only the adapter needs to be written.
 
 ### Z.ai GLM Coding Plan
 
-- Community quota HUDs for the Claude Code status line report a 5-hour prompt window and weekly pool for GLM Coding Plan. Evidence is thin in this research: endpoints, auth storage and a minimal trigger were not verified.
+- Community quota HUDs for the Claude Code status line report a 5-hour prompt window and weekly pool for GLM Coding Plan. Endpoints, auth storage and a minimal trigger are not verified yet.
 - Why candidate: the product is sold with a rolling 5-hour prompt budget, which matches the trigger use case. Needs a dedicated spike before any spec.
 
 ### Excluded providers
@@ -253,7 +253,7 @@ Candidates are recorded so the adapter shape and roadmap account for them, not a
 
 ## Promotion checklist
 
-Before a candidate becomes a target, record in the [foundation plan](../initiatives/0001-foundation/PLAN.md) and its research note:
+Before a candidate becomes a supported provider, record its evidence in this document and in the provider specification:
 
 1. Zero-quota usage read verified on a real account, with recorded sanitized response shape.
 2. Anchored versus idle window semantics verified, including what an idle window looks like from the API.

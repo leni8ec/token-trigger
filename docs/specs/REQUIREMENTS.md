@@ -6,7 +6,7 @@ This document defines what TokenTrigger must do. Terms such as profile, auth dir
 
 TokenTrigger is a command-line tool, shipped as a single native executable, that runs on Windows, macOS and Linux. It reads subscription usage for configured profiles, decides whether a new session window can be started, triggers that window through the provider's official tooling with a minimal request, and reports the cost of the trigger.
 
-The first release targets Codex. Claude Code follows once its subscription trigger path passes the acceptance gate in [PROVIDERS.md](PROVIDERS.md). Other providers are candidates until they pass the same gate.
+Codex, Claude Code and OpenCode Go are supported providers. Other providers are candidates until they pass the evidence gate in [PROVIDERS.md](PROVIDERS.md).
 
 ## Functional requirements
 
@@ -71,7 +71,7 @@ The first release targets Codex. Claude Code follows once its subscription trigg
 - **FR-6.2** `tt list` (alias `ls`) works with or without named profiles: with no arguments it lists all configured profiles, marks the default, shows enabled/disabled state, and shows usage windows for enabled profiles; with profile names it shows only those. It never scans the filesystem for new accounts.
 - **FR-6.3** `tt t` with no profile names targets `default_profile` when set, otherwise the only enabled profile. With several enabled profiles and no default it requires names or `--all` and exits 2 rather than triggering everything implicitly. `--all` targets every enabled profile and skips disabled ones.
 - **FR-6.4** `tt doctor` checks configuration, CLI availability and version, auth store readability, usage endpoint reachability and required CLI flags per enabled profile. It never runs a billable request.
-- **FR-6.5** `tt auth login <PROFILE>` runs the provider's official login command with the profile's auth directory variable set (for example `CODEX_HOME=<auth_dir> codex login`, `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login`). TokenTrigger does not implement standalone authentication, its own OAuth flow, token entry or a credential vault. The command is part of M1 for Codex and is enabled for Claude Code from M2 when the Claude adapter lands. TokenTrigger never implements its own login for any provider.
+- **FR-6.5** `tt auth login <PROFILE>` runs the provider's official login command with the profile's auth directory variable set (for example `CODEX_HOME=<auth_dir> codex login`, `CLAUDE_CONFIG_DIR=<auth_dir> claude auth login`). TokenTrigger does not implement standalone authentication, its own OAuth flow, token entry or a credential vault. TokenTrigger never implements its own login for any provider.
 - **FR-6.6** `tt profile default <NAME>` sets the default profile in the configuration file without touching the auth directory. `tt list` shows which profile is the default.
 - **FR-6.7** Help is layered and self-contained. General `tt --help` / bare `tt` shows identity, one-line purpose, commands with aliases, global options and a pointer to per-command help, without deep rules. Every command and subcommand supports `--help` with `-h` as an alias, without configuration, network access or side effects, and documents its purpose, usage, arguments and options, behavioral nuances (model/effort precedence and fallback ladder, guard rules, schedule time grammar and buffers, native scheduling, auth wrapper and managed folders, profile state), at least one example and related commands. The required per-screen content is mapped in [CLI.md](CLI.md#per-command-help). Internal `tt s fire` is hidden from help.
 - **FR-6.8** `tt scan` is the only command that discovers auth folders. It prints what was added and what was skipped, supports `--json`, never makes network calls or billable requests, and works with no existing configuration file.
@@ -108,11 +108,11 @@ The first release targets Codex. Claude Code follows once its subscription trigg
 - **NFR-7 Testability.** Guard evaluation is pure and unit-tested. Provider parsers are tested against sanitized recorded fixtures. Process execution sits behind a seam that tests replace with fakes. Automated tests never call real AI models or real provider accounts.
 - **NFR-8 Language.** All code, documentation, comments and CLI messages are in English.
 
-## Milestone acceptance
+## Acceptance scenarios
 
-### M1: Codex end to end
+### Codex end to end
 
-The milestone is accepted when, on the supported OS, with at least two Codex profiles in different auth directories:
+The provider is accepted when, on the supported OS, with at least two Codex profiles in different auth directories:
 
 1. With no configuration file, `tt scan` finds auth directories in the standard locations and adds them as enabled profiles; a second `tt scan` adds nothing; `tt list` does not discover anything by itself.
 2. `tt list` shows the profiles, distinguishes an idle from an active window, marks default and enabled/disabled state, and sends no billable request.
@@ -131,10 +131,10 @@ The milestone is accepted when, on the supported OS, with at least two Codex pro
 15. `tt models set codex --model gpt-6-luna --effort low` writes `[providers.codex]`, `tt models` shows source `user`, and a profile without model/effort uses that override; explicit profile values still win; `tt models set codex` without both flags exits 2; `tt models reset codex` restores built-in defaults with source `built-in`; `tt models reset --all` clears every override and leaves profile values untouched.
 16. `tt` and `tt --help` start with a blank line, then `🎰 token-trigger`, a blank line, the short description, two blank lines and the command blocks; `tt list` and `tt s` use the same one-blank-line title layout with two blank lines before their content blocks; `tt -v` and `tt --version` print `🎰 token-trigger <version>`; `--verbose` is diagnostic only.
 
-### M2: Claude Code end to end
+### Claude Code end to end
 
-Accepted by the project owner on 2026-12-28 based on the implemented adapter and offline fixture tests (usage normalization, weekly-only plans, idle windows, result usage parsing, headless trigger command construction). Live subscription verification is not an acceptance gate; interactive PTY fallback and macOS Keychain credential reading remain documented follow-ups. Automated tests remain offline.
+Claude Code is verified by offline fixture tests covering usage normalization, weekly-only plans, idle windows, result usage parsing and headless trigger command construction. Automated tests remain offline; interactive PTY fallback and macOS Keychain credential reading are documented follow-ups. Claude Code currently reads only file-based credentials (`<config_dir>/.credentials.json`); credentials stored only in the macOS login Keychain are reported as missing.
 
-### M3: Additional provider
+### Additional providers
 
-Accepted per provider when the evidence listed in FR-7.2 exists and the adapter passes the same M1 scenarios. Provider order and selection are recorded in the [foundation plan](../initiatives/0001-foundation/PLAN.md).
+A provider is accepted when the evidence listed in FR-7.2 exists and the adapter passes the same end-to-end scenarios as Codex.
