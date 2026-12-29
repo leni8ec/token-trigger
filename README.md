@@ -41,7 +41,7 @@ Comparison reflects publicly documented features of comparable tools; `—` mean
 | --- | --- | --- |
 | OpenAI Codex | Supported | App-server/HTTP usage read, guard, headless `codex exec` trigger, token report |
 | Claude Code | Supported | OAuth usage endpoint, headless `claude -p` trigger, token report; file-based credentials only (macOS Keychain login is not read yet) |
-| OpenCode Go | Implemented; idle-window live check pending | Rolling/weekly/monthly usage, `opencode run` trigger, token report; shared OpenCode Go account can be anchored by parallel agents |
+| OpenCode Go | Implemented; idle-window live check pending | Rolling/weekly/monthly usage, `opencode run` trigger, token report; idle placeholder anchoring fixed, retry pending |
 | Google Antigravity, Z.ai GLM Coding Plan | Candidates | Need live account verification before implementation |
 | Cursor, GitHub Copilot, Grok Build | Not planned | Fixed pools; a first request does not start a new allowance |
 
@@ -81,13 +81,13 @@ Cargo uses its standard `target/` directory:
 
 ```sh
 tt scan                                # find existing logins
-tt profile add work --provider codex   # or --auth-dir <existing folder>
-tt auth login work                     # official CLI login
-tt list                                # current usage windows
-tt t work --dry-run                    # what would be sent
-tt t work                              # guard + trigger + report
-tt s work 6.00 14:30                   # daily timers (Task Scheduler/launchd/systemd)
-tt s work --every 5h                   # repeat every 5h 01m
+tt profile add my-profile --provider codex   # or --auth-dir <existing folder>
+tt auth login my-profile                     # official CLI login
+tt list                                      # current usage windows
+tt t my-profile --dry-run                    # what would be sent
+tt t my-profile                              # guard + trigger + report
+tt s my-profile 6.00 14:30                   # daily timers (Task Scheduler/launchd/systemd)
+tt s my-profile --every 5h                   # repeat every 5h 01m
 ```
 
 All commands, output shapes and exit codes are in [docs/specs/CLI.md](docs/specs/CLI.md). Every command has built-in help (`tt <command> --help`).

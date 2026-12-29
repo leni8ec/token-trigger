@@ -181,7 +181,17 @@ fn parse_window(
         .and_then(|x| x.as_str())
         .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
         .map(|d| d.with_timezone(&Utc));
-    let anchored = percent > 0.0 || resets_at.map(|r| r > now).unwrap_or(false);
+    // Idle OpenCode Go windows report a full-length placeholder reset that slides forward
+    // on every read. Treat zero-percent windows as idle unless the reset is closer than the
+    // full window length (allowing 2 seconds for clock/request skew).
+    let anchored = if percent > 0.0 {
+        true
+    } else if let Some(reset) = resets_at {
+        let remaining = (reset - now).num_seconds();
+        remaining > 0 && remaining <= seconds as i64 - 2
+    } else {
+        false
+    };
     Some(UsageWindow {
         kind: kind.to_string(),
         window_seconds: seconds,
@@ -546,6 +556,39 @@ mod tests {
         });
         let snap = normalize_usage(&payload, now).unwrap();
         assert!(!snap.session.unwrap().anchored);
+    }
+
+    #[test]
+    fn zero_percent_with_full_length_placeholder_reset_is_idle() {
+        let now = DateTime::parse_from_rfc3339("2026-12-29T10:17:45.906Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let payload = json!({
+            "usage": {
+                "rolling": {"status": "ok", "percent": 0, "resetsAt": "2026-12-29T15:17:45.853Z"},
+                "weekly": {"status": "ok", "percent": 70, "resetsAt": "2026-12-29T10:17:45.900Z"}
+            }
+        });
+        let snap = normalize_usage(&payload, now).unwrap();
+        let session = snap.session.unwrap();
+        assert!(!session.anchored);
+        assert!(session.resets_at.is_none());
+    }
+
+    #[test]
+    fn zero_percent_with_short_reset_is_anchored() {
+        let now = DateTime::parse_from_rfc3339("2026-12-29T10:17:45.906Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let payload = json!({
+            "usage": {
+                "rolling": {"status": "ok", "percent": 0, "resetsAt": "2026-12-29T14:00:00.000Z"}
+            }
+        });
+        let snap = normalize_usage(&payload, now).unwrap();
+        let session = snap.session.unwrap();
+        assert!(session.anchored);
+        assert!(session.resets_at.is_some());
     }
 
     #[test]

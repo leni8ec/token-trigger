@@ -9,7 +9,7 @@ The canonical executable is `token-trigger`; `tt` is a small shim that forwards 
 - Colors are used only on a terminal and are disabled by `--no-color`, `NO_COLOR` or when output is redirected.
 - Tokens, auth contents and authorization headers never appear in output, JSON, verbose logs or history.
 - Options may be placed before or after the subcommand. `--help` never reads configuration, touches the network or spawns processes.
-- Angle-bracket tokens in command synopses are placeholders: replace the token including the brackets (for example `<PROFILE>` becomes `work`).
+- Angle-bracket tokens in command synopses are placeholders: replace the token including the brackets (for example `<PROFILE>` becomes `my-profile`).
 - All times shown to the user are local time in canonical `HH:MM` form with a colon and two-digit hours and minutes.
 - The full displayed program name is always `🎰 token-trigger`; `tt` is only the short command alias and never appears with the icon. Human screens that show the program identity (help, `list`, `tt s` list, `list`-style views) use this layout: one blank line before the title line, the title `🎰 token-trigger`, one blank line, then content; separate content blocks such as a timer table or command list are preceded by two blank lines.
 
@@ -57,9 +57,9 @@ tt list [PROFILE...]
 Human output (illustrative values):
 
 ```text
-  PROFILE   PROVIDER  STATE     PLAN  SESSION                                    WEEKLY                            MONTHLY
-* work      codex     enabled   pro   active, 34% used, resets in 2h 05m        41% used, resets in 1d 2h        -
-  personal  codex     enabled   plus  idle (not started)                        12% used, resets in 3d 4h        -
+  PROFILE     PROVIDER  STATE     PLAN  SESSION                                    WEEKLY                            MONTHLY
+* my-profile  codex     enabled   pro   active, 34% used, resets in 2h 05m        41% used, resets in 1d 2h        -
+  personal    codex     enabled   plus  idle (not started)                        12% used, resets in 3d 4h        -
   old       codex     disabled  -     -                                         -                                 -
   claude    claude    enabled   max   active, 18% used, resets in 4h 10m        60% used, resets in 2d 6h        -
   opencode  opencode  enabled   -     active, 2% used, resets in 4h 24m         5% used, resets in 6d 9h        86% used
@@ -71,10 +71,10 @@ JSON shape:
 
 ```json
 {
-  "default_profile": "work",
+  "default_profile": "my-profile",
   "profiles": [
     {
-      "profile": "work",
+      "profile": "my-profile",
       "default": true,
       "enabled": true,
       "provider": "codex",
@@ -184,7 +184,7 @@ Name collisions with an existing profile pointing at a different folder get a nu
 tt t [PROFILE...] [--all] [--dry-run|-n] [--timeout <SECONDS>]
 ```
 
-`trigger` and its alias `t` are the same command; `tt t work` is the common form. Resolution when no profile names and no `--all` flag are given: the configured default profile; otherwise the only enabled profile; otherwise exit 2 with a usage message listing profiles and suggesting `tt t <profile>` or `tt t --all`. `--all` targets every enabled profile in configuration order; disabled profiles are skipped without a report entry. Naming a disabled profile exits 2 with a message pointing to `tt profile use <NAME>`. Named profiles run in the order given. Profiles run sequentially.
+`trigger` and its alias `t` are the same command; `tt t my-profile` is the common form. Resolution when no profile names and no `--all` flag are given: the configured default profile; otherwise the only enabled profile; otherwise exit 2 with a usage message listing profiles and suggesting `tt t <profile>` or `tt t --all`. `--all` targets every enabled profile in configuration order; disabled profiles are skipped without a report entry. Naming a disabled profile exits 2 with a message pointing to `tt profile use <NAME>`. Named profiles run in the order given. Profiles run sequentially.
 
 | Option                | Description                                                               |
 | --------------------- | ------------------------------------------------------------------------- |
@@ -195,7 +195,7 @@ tt t [PROFILE...] [--all] [--dry-run|-n] [--timeout <SECONDS>]
 Human output for one triggered profile (illustrative values):
 
 ```text
-Triggered work (codex, pro).
+Triggered my-profile (codex, pro).
 
 Reply   ok
 Model   gpt-6-luna
@@ -208,7 +208,7 @@ Human output for several profiles ends with a summary block separated by a blank
 
 ```text
 Triggered personal (codex).
-Skipped work (codex): session window is already active, resets in 2h 05m.
+Skipped my-profile (codex): session window is already active, resets in 2h 05m.
 Failed claude (claude): authentication expired; run `claude auth login` with CLAUDE_CONFIG_DIR set.
 
 Summary  1 triggered · 1 skipped · 1 failed
@@ -220,7 +220,7 @@ JSON output is always an envelope, whether one profile or several were targeted:
 {
   "reports": [
     {
-      "profile": "work",
+      "profile": "my-profile",
       "provider": "codex",
       "result": "triggered",
       "triggered_at": "2026-12-27T12:00:00Z",
@@ -303,7 +303,7 @@ tt s fire <ID>
 
 `schedule` and its alias `s` manage timers stored per profile in the state directory and executed by the operating system's native scheduler. No TokenTrigger process stays in the background and no TokenTrigger autostart entry is created.
 
-**Adding timers.** Profiles come first, then the time or `--every`: `tt s work 100`, `tt s work 6.00 14:30`, `tt s work --every 5h`. Profile tokens are read until the first time token or `--every`; any later positional token that is not a valid time is a usage error (exit 2), so the order is enforced rather than guessed. With no profile names the target is the default profile (so when a default is set, `tt s 100`, `tt s 6.00 14:30` and `tt s --every 5h` work without a profile) or the sole enabled profile; `--all` adds the timer to every enabled profile. A disabled profile cannot receive new timers. Each added or updated timer is persisted and immediately registered with the OS scheduler for its next firing at `next_at`; the OS task invokes `tt s fire <ID>`. A missing target or a disabled profile exits 2.
+**Adding timers.** Profiles come first, then the time or `--every`: `tt s my-profile 100`, `tt s my-profile 6.00 14:30`, `tt s my-profile --every 5h`. Profile tokens are read until the first time token or `--every`; any later positional token that is not a valid time is a usage error (exit 2), so the order is enforced rather than guessed. With no profile names the target is the default profile (so when a default is set, `tt s 100`, `tt s 6.00 14:30` and `tt s --every 5h` work without a profile) or the sole enabled profile; `--all` adds the timer to every enabled profile. A disabled profile cannot receive new timers. Each added or updated timer is persisted and immediately registered with the OS scheduler for its next firing at `next_at`; the OS task invokes `tt s fire <ID>`. A missing target or a disabled profile exits 2.
 
 **Time syntax.**
 
@@ -325,13 +325,13 @@ Absolute times contain one of `:`, `.`, `,`, `-`; relative times never do. All t
 Timers
 
 
-ID  PROFILE   KIND   SPEC   NEXT
-1   work      once   100    13:40
-2   work      daily  06:00  06:00
-3   personal  every  5h     17:05
+ID  PROFILE     KIND   SPEC   NEXT
+1   my-profile  once   100    13:40
+2   my-profile  daily  06:00  06:00
+3   personal    every  5h     17:05
 ```
 
-No timer is fired by listing. JSON shape: `{"timers":[{"id":1,"profile":"work","kind":"once","spec":"100","next_at":"2026-12-27T13:40:00+03:00","disabled":false}]}`. `kind` is `once`, `daily` or `every`; `spec` is the original entry; `next_at` is RFC 3339 with local offset; `disabled` reflects the profile state.
+No timer is fired by listing. JSON shape: `{"timers":[{"id":1,"profile":"my-profile","kind":"once","spec":"100","next_at":"2026-12-27T13:40:00+03:00","disabled":false}]}`. `kind` is `once`, `daily` or `every`; `spec` is the original entry; `next_at` is RFC 3339 with local offset; `disabled` reflects the profile state.
 
 **Firing.** `tt s fire <ID>` is the internal entry point invoked by the OS scheduler task for a timer that is due. It loads the timer, skips without billing if the profile is disabled, otherwise runs the normal usage read, guard and trigger pipeline for the timer's profile and appends the report to history. After processing: a `once` timer is deleted, a `daily` timer moves to its next local occurrence, an `every` timer advances by its effective period; the next OS task is registered or the timer removed. A due `once` timer whose profile is disabled is removed with a skip event; repeating timers advance with a skip event. Firing is serialized by a lock so overlapping timers cannot trigger the same profile concurrently. `--json` emits one JSON object: `{"at":"06:00","timer":{...},"reports":[...],"summary":{...}}`.
 
@@ -363,12 +363,12 @@ tt profile remove <NAME>
 - `list` prints columns `NAME`, `PROVIDER`, `STATE`, `MODEL` (default shown as `auto`), `EFFORT` (default `auto`) and `AUTH DIR` as the rightmost column; the default profile is marked with `*`. The `AUTH DIR` column always shows the full absolute path, never abbreviated with `~`:
 
   ```text
-  NAME      PROVIDER  STATE     MODEL  EFFORT  AUTH DIR
-* work      codex     enabled   auto   auto    C:\Users\me\AppData\Local\token-trigger\accounts\work
-  personal  codex     enabled   auto   auto    C:\Users\me\.codex-personal
+  NAME        PROVIDER  STATE     MODEL  EFFORT  AUTH DIR
+* my-profile  codex     enabled   auto   auto    C:\Users\me\AppData\Local\token-trigger\accounts\my-profile
+  personal    codex     enabled   auto   auto    C:\Users\me\.codex-personal
   ```
 
-  `--json` returns `{"default_profile":"work","profiles":[{"name":"...","default":true,"enabled":true,"provider":"...","auth_dir":"...","model":null,"effort":null,"cli_path":null}]}`.
+  `--json` returns `{"default_profile":"my-profile","profiles":[{"name":"...","default":true,"enabled":true,"provider":"...","auth_dir":"...","model":null,"effort":null,"cli_path":null}]}`.
 - `use` sets `enabled = true`, `unuse` sets `enabled = false`; both are idempotent and touch only the configuration entry. Disabling the default profile clears `default_profile` with a notice, as does disabling the sole enabled profile (no implicit default remains while disabled). Stored timers are kept while disabled and not fired.
 - `default <NAME>` sets `default_profile`; the profile must exist and be enabled. `default` without a name prints the current default or `No default profile is set.`
 - `remove` deletes the configuration entry and that profile's stored timers, never files in the auth directory. Removing the default clears `default_profile`. Unknown names exit 2.

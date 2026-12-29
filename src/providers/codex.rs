@@ -679,6 +679,9 @@ pub fn prepare_trigger(
         args.push("--disable".into());
         args.push("hooks".into());
     }
+    if supported("--no-read-memories") {
+        args.push("--no-read-memories".into());
+    }
     args.push("-C".into());
     args.push(cwd.to_string_lossy().to_string());
 
@@ -905,6 +908,67 @@ mod tests {
         );
         assert!(!idle.anchored);
         assert!(idle.resets_at.is_none());
+    }
+
+    #[test]
+    fn trigger_plan_skips_saved_memories_when_cli_supports_it() {
+        let profile = Profile {
+            provider: "codex".into(),
+            auth_dir: "C:\\Users\\test\\.codex-profile".into(),
+            enabled: true,
+            model: None,
+            effort: None,
+            prompt: None,
+            cli_path: None,
+            extra_args: None,
+        };
+        let config = crate::config::Config::default();
+        let help_with_memories = "Usage: codex exec [OPTIONS] [PROMPT]
+  --ephemeral
+  --json
+  --skip-git-repo-check
+  --ignore-user-config
+  --ignore-rules
+  --sandbox <SANDBOX_MODE>
+  --disable <FEATURE>
+  --effort <LEVEL>
+  --no-read-memories
+";
+        let plan = prepare_trigger(
+            "my-profile",
+            &profile,
+            &config,
+            &crate::providers::CODEX_META,
+            Some(help_with_memories),
+        )
+        .unwrap();
+        assert!(plan.args.iter().any(|a| a == "--no-read-memories"));
+        let cwd = plan.cwd.clone();
+        drop(plan);
+        crate::providers::common::remove_temp_workspace(&cwd);
+
+        let help_without_memories = "Usage: codex exec [OPTIONS] [PROMPT]
+  --ephemeral
+  --json
+  --skip-git-repo-check
+  --ignore-user-config
+  --ignore-rules
+  --sandbox <SANDBOX_MODE>
+  --disable <FEATURE>
+  --effort <LEVEL>
+";
+        let plan = prepare_trigger(
+            "my-profile",
+            &profile,
+            &config,
+            &crate::providers::CODEX_META,
+            Some(help_without_memories),
+        )
+        .unwrap();
+        assert!(!plan.args.iter().any(|a| a == "--no-read-memories"));
+        let cwd = plan.cwd.clone();
+        drop(plan);
+        crate::providers::common::remove_temp_workspace(&cwd);
     }
 
     #[test]

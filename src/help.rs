@@ -71,7 +71,7 @@ Exit codes:
 
 Example:
   tt list
-  tt ls work
+  tt ls my-profile
 
 See also:
   tt scan --help
@@ -239,7 +239,7 @@ Guard (checked on a fresh usage read before any trigger):
 
 Trigger:
   Runs the official provider CLI in an empty temporary directory with its own auth directory,
-  minimal prompt, lowest configured effort and no project rules, hooks, MCP or saved session.
+  minimal prompt, lowest configured effort and no project rules, hooks, saved memories, MCP or saved session.
   Success requires proof of a completed billable turn (Codex: turn.completed JSONL event;
   Claude Code: result event; OpenCode Go: step_finish JSONL event with token counters).
   The session window is then re-read within the confirmation budget.
@@ -260,9 +260,9 @@ Exit codes:
 
 Examples:
   tt t
-  tt t work
+  tt t my-profile
   tt t --all
-  tt t work --dry-run
+  tt t my-profile --dry-run
   tt t --all --json
 
 See also:
@@ -314,11 +314,11 @@ Exit codes:
 Examples:
   tt s
   tt s 100
-  tt s work 6.00 14:30
-  tt s work --every 5h
+  tt s my-profile 6.00 14:30
+  tt s my-profile --every 5h
   tt s --all --every 2h
   tt s remove 1
-  tt s clear work
+  tt s clear my-profile
   tt s clear --all
 
 See also:
@@ -353,7 +353,7 @@ Rules:
   Unknown profile names exit 2.
 
 Examples:
-  tt s clear work
+  tt s clear my-profile
   tt s clear --all"#,
         ),
         ["profile"] | ["pl"] => s(
@@ -418,9 +418,9 @@ Model and effort (optional per profile):
   by that model; setting only --effort keeps the default model. Invalid values fail at trigger time.
 
 Examples:
-  tt profile add work --provider codex
+  tt profile add my-profile --provider codex
   tt profile add personal --auth-dir ~/.codex-personal
-  tt profile add work --provider codex --model gpt-6-luna --effort low
+  tt profile add my-profile --provider codex --model gpt-6-luna --effort low
 
 See also:
   tt models --help
@@ -506,14 +506,14 @@ Rules:
   OpenCode Go: runs `opencode auth login`; credentials land in the OpenCode data directory
   (opencode.db or auth.json) referenced by the profile.
   Because login is interactive, `--json` is rejected with a usage error (run without --json).
-  Usually preceded by `tt profile add work --provider codex`, which creates the managed
-  accounts/work folder. Several accounts of one provider = several profiles with separate folders.
+  Usually preceded by `tt profile add my-profile --provider codex`, which creates the managed
+  accounts/my-profile folder. Several accounts of one provider = several profiles with separate folders.
   The auth directory is passed through even if it does not exist yet for the native CLI to create.
   Unknown profiles exit 2.
 
 Example:
-  tt profile add work --provider codex
-  tt auth login work
+  tt profile add my-profile --provider codex
+  tt auth login my-profile
 
 See also:
   tt profile add --help"#,

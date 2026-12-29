@@ -89,7 +89,7 @@ Baseline command built by the adapter (flags present in Codex CLI 0.180.0; the a
 
 ```text
 codex exec --ephemeral --json --skip-git-repo-check \
-  --ignore-user-config --ignore-rules \
+  --ignore-user-config --ignore-rules --no-read-memories \
   --sandbox read-only --disable hooks \
   -C <empty-temp-dir> \
   -m <model> --effort <effort> \
@@ -100,7 +100,7 @@ codex exec --ephemeral --json --skip-git-repo-check \
 Rules and rationale:
 
 - `--ephemeral` keeps the synthetic turn out of sessions and the resume list; `--json` emits JSONL so the completed turn and its usage can be verified.
-- The working directory is a fresh empty temporary directory (`-C`) and `--skip-git-repo-check` allows it to be outside Git. `--ignore-user-config` skips the user's `config.toml`; `--ignore-rules` skips execpolicy rules; `--sandbox read-only` and `--disable hooks` keep the synthetic session inert.
+- The working directory is a fresh empty temporary directory (`-C`) and `--skip-git-repo-check` allows it to be outside Git. `--ignore-user-config` skips the user's `config.toml`; `--ignore-rules` skips execpolicy rules; `--no-read-memories` (passed when the CLI lists the flag) prevents saved memories under `CODEX_HOME` from being injected into the trigger prompt; `--sandbox read-only` and `--disable hooks` keep the synthetic session inert.
 - `model_instructions_file` points at a generated file containing exactly one character (`.`) to replace default model instructions. An empty file is rejected by Codex; one character is the practical minimum. `-c` overrides remain active with `--ignore-user-config`.
 - Model and effort follow the resolution order in [Model and effort defaults](#model-and-effort-defaults): default model `gpt-6-luna` with effort `none`, or the profile's explicit values. The adapter does not query the local model catalog at runtime; changing the default is a release update after verification.
 - Prompt: profile prompt or the adapter default `"."`.
@@ -115,7 +115,7 @@ Token accounting:
 - `output = usage.output_tokens`
 - `total = input + output`
 
-Expected cost: with `gpt-6-luna` at effort `none`, a trigger spends roughly 11,000-12,000 input tokens, usually mostly cached, plus about 10 output tokens. Most of the input is server-side system prompt and built-in tool schemas added for ChatGPT-authenticated requests and cannot be removed by client flags. Treat these numbers as an order of magnitude; the report records the actual values every time.
+Expected cost: with `gpt-6-luna` at effort `none`, a trigger spends roughly 11,000-12,000 input tokens, usually mostly cached, plus about 10 output tokens. Most of the input is server-side system prompt and built-in tool schemas added for ChatGPT-authenticated requests and cannot be removed by client flags. If saved memories are not disabled, Codex can inject tens of thousands of additional tokens into the prompt (observed 36,914 input tokens with 128 output when `--no-read-memories` was missing). Treat these numbers as an order of magnitude; the report records the actual values every time.
 
 ### Confirmation
 
@@ -173,7 +173,7 @@ Token accounting for Claude:
 
 ## OpenCode Go (in verification)
 
-Implemented and exposed; live idle-window confirmation is pending because the live OpenCode Go account is shared with parallel agents that can anchor the rolling window.
+Implemented and exposed; live idle-window `triggered` + `confirmed: true` confirmation is pending. Parallel agents currently running on the same OpenCode Go model can anchor the rolling window between attempts, so the check retries around the next reset.
 
 ### Auth
 
@@ -195,7 +195,7 @@ Implemented and exposed; live idle-window confirmation is pending because the li
 ```
 
 - Normalization: `rolling` becomes `session` with 18,000 s, `weekly` becomes `weekly` with 604,800 s, and `monthly` becomes `monthly` with 2,592,000 s (30 days). At least one recognizable window is required; missing windows are omitted.
-- Anchoring: a window is anchored when `percent > 0` or a `resetsAt` timestamp is still in the future; a zero-percent window without a future reset is idle. An idle payload is expected to report zero percent with no future reset; the adapter handles both anchored and idle shapes. `resetsAt` is exposed only for anchored windows.
+- Anchoring: a window is anchored when `percent > 0`, or when it is zero-percent with a future `resetsAt` strictly shorter than the full window length (2-second tolerance). A zero-percent window whose `resetsAt` is approximately now plus the full window length (or has no reset) is idle: OpenCode Go returns that full-length reset as a placeholder that slides forward on every usage read. `resetsAt` is exposed only for anchored windows.
 - `limit_reached` is true when any reported window reports 100% or more.
 - Candidate loop: a `401` credential is skipped and the next candidate is tried; `403` with `error.type == "EntitlementError"` marks an account without a Go subscription and tries the next candidate (all unentitled → `subscription_required`); other HTTP errors fail closed (`usage_http`, `rate_limited`, `network`).
 

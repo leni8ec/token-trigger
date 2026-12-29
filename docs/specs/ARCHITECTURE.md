@@ -136,7 +136,7 @@ Configuration shape:
 
 ```toml
 version = 1
-default_profile = "work"  # optional; a bare `tt t` or `tt s 100` targets it
+default_profile = "my-profile"  # optional; a bare `tt t` or `tt s 100` targets it
 
 [providers.codex]          # optional provider-wide override set by `tt models set`
 model = "gpt-6-luna"
@@ -155,9 +155,9 @@ history = true
 provider = "codex"
 auth_dir = "~/.codex"
 
-[profiles.work]
+[profiles.my-profile]
 provider = "codex"
-auth_dir = "~/.codex-work"
+auth_dir = "~/.codex-my-profile"
 
 [profiles.claude]
 provider = "claude"
