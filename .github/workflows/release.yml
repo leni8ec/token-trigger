@@ -114,53 +114,40 @@ jobs:
           git add bucket/token-trigger.json
           git commit -m "chore(release): update Scoop manifest for v${version} [skip ci]"
           git push origin main
-      - name: Update Homebrew tap formula
-        env:
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -z "${HOMEBREW_TAP_TOKEN}" ]]; then
-            echo "::notice::HOMEBREW_TAP_TOKEN is not configured; skipping Homebrew tap update"
-            exit 0
-          fi
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
-          macos_tar="artifacts/token-trigger-v${version}-aarch64-apple-darwin.tar.gz"
-          linux_tar="artifacts/token-trigger-v${version}-x86_64-unknown-linux-gnu.tar.gz"
-          macos_sha=$(sha256sum "${macos_tar}" | cut -d' ' -f1)
-          linux_sha=$(sha256sum "${linux_tar}" | cut -d' ' -f1)
-          formula="$(mktemp)"
-          python3 scripts/update_homebrew_formula.py "${version}" "${macos_sha}" "${linux_sha}" > "${formula}"
-          tap_dir="$(mktemp -d)"
-          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/leni8ec/homebrew-tap.git" "${tap_dir}"
-          mkdir -p "${tap_dir}/Formula"
-          cp "${formula}" "${tap_dir}/Formula/token-trigger.rb"
-          cd "${tap_dir}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/token-trigger.rb
-          if git diff --cached --quiet; then
-            echo "Homebrew formula already up to date"
-            exit 0
-          fi
-          git commit -m "chore: update token-trigger to v${version}"
-          git push
-
   publish-crates:
     needs: publish
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@stable
-      - name: Publish to crates.io
+      - name: Check for crates.io API token
+        id: token
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           set -euo pipefail
-          if [ -z "${CARGO_REGISTRY_TOKEN}" ]; then
-            echo "::notice::CARGO_REGISTRY_TOKEN is not configured; skipping crates.io publish"
+          if [ -n "${CARGO_REGISTRY_TOKEN}" ]; then
+            echo "available=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "available=false" >> "${GITHUB_OUTPUT}"
+          fi
+      - name: Authenticate with crates.io Trusted Publishing
+        id: auth
+        if: steps.token.outputs.available == 'false'
+        continue-on-error: true
+        uses: rust-lang/crates-io-auth-action@v1
+      - name: Publish to crates.io
+        env:
+          SECRET_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          TRUSTED_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          token="${SECRET_TOKEN:-${TRUSTED_TOKEN}}"
+          if [ -z "${token}" ]; then
+            echo "::notice::No crates.io API token and no Trusted Publishing configured; skipping crates.io publish"
             exit 0
           fi
-          cargo publish --locked
+          CARGO_REGISTRY_TOKEN="${token}" cargo publish --locked
