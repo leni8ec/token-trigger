@@ -49,7 +49,15 @@ Comparison reflects publicly documented features of comparable tools; `—` mean
 
 ### Direct download
 
-Download the archive for your platform from [GitHub Releases](https://github.com/leni8ec/token-trigger/releases/latest). Each archive contains `token-trigger` and the `tt` shim. On macOS/Linux make both executable, put the folder on `PATH`, and check `tt --version`. A `SHA256SUMS` file and a Debian package (`.deb`) are attached to releases from v0.2.0 onward; install the Debian package with `sudo apt install ./token-trigger_*.deb`.
+Download the archive for your platform from [GitHub Releases](https://github.com/leni8ec/token-trigger/releases/latest). Each archive contains `token-trigger` and the `tt` shim. On macOS/Linux make both executable, put the folder on `PATH`, and check `tt --version`. A `SHA256SUMS` file is attached to every release for verification.
+
+### Debian package (Linux x86_64)
+
+Download `token-trigger_<version>-1_amd64.deb` from [GitHub Releases](https://github.com/leni8ec/token-trigger/releases/latest) and install it with:
+
+```sh
+sudo apt install ./token-trigger_*.deb
+```
 
 ### Scoop (Windows)
 
@@ -59,6 +67,14 @@ scoop install token-trigger
 ```
 
 The manifest lives at [bucket/token-trigger.json](bucket/token-trigger.json). The release pipeline updates its version, URL and SHA-256 automatically.
+
+### crates.io (Rust developers, all platforms)
+
+```sh
+cargo install --locked token-trigger
+```
+
+Installs both `token-trigger` and `tt` into Cargo's bin directory (usually `~/.cargo/bin`). Requires a stable Rust toolchain and a C compiler/linker (bundled SQLite).
 
 ### Build from source
 
