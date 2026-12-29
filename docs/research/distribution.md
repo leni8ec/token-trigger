@@ -77,6 +77,8 @@ Steps when the project is eligible ([Adding Software to Homebrew](https://docs.b
 4. Open a PR against `Homebrew/homebrew-core` following its template and AI-disclosure instructions; respond to review.
 5. Future updates are PRs (`brew bump-formula-pr`) or BrewTestBot/livecheck bumps; the release workflow here does not push to `homebrew/core`. Homebrew's own review and merge replace any "own tap" automation.
 
+Future personal tap (owner plan once several tools exist; not implemented now): the release workflow can open a pull request against the owner's `homebrew-tap` using a fine-grained PAT/secret, instead of pushing directly. If the PR must be authored by the owner's account, GitHub does not count self-approval for required reviews; auto-merge can still work when the tap's ruleset requires status checks but zero human approvals (or an owner/admin bypass applies), with a tap-side workflow enabling `gh pr merge --auto` for `leni8ec`'s PRs, or with a bot as PR author plus owner review. A ruleset with a required human approval cannot auto-merge an owner-authored PR.
+
 Homebrew on Linux exists, but it does not replace native Ubuntu `.deb`/APT packaging for most Linux users.
 
 ## Ubuntu / Debian APT
@@ -108,6 +110,8 @@ Authentication:
 
 Recommended timing: owner approves the next release and adds the token (or runs the first `cargo publish --locked` locally with a one-time token), then switches to Trusted Publishing. Verify the crate name and that release tag/version match `Cargo.toml`.
 
+crates.io REST API change (announced 2026-12-18, effective 2027-02-01): `GET /api/v1/crates/{name}` stops returning `versions`, `keywords` and `categories` by default (`?include=versions`/`?include=full` become 400; `?include=keywords,categories` still works); `GET /api/v1/crates/{name}/versions` is always paginated (10 per page by default, max 100, follow `meta.next_page`, 1 request/second); for all versions use the sparse index (`https://index.crates.io/<path>`), which has no such rate limit. `cargo` itself is unaffected. TokenTrigger's code and release workflow do not call these REST endpoints; any future script that inspects crate versions must follow the new rules.
+
 ## Recommended order for TokenTrigger
 
 1. **GitHub Releases + checksums + `.deb`** — canonical binaries; `.deb` generated automatically.
@@ -130,7 +134,7 @@ Tools with a handful of stars do not start in central repositories. They normall
 - GitHub CLI Linux install, official signed APT repository and discouraged Snap section: <https://github.com/cli/cli/blob/trunk/docs/install_linux.md>.
 - Scoop bucket discovery (`Find-BucketDirectory`, `add_bucket`): <https://github.com/ScoopInstaller/Scoop/blob/master/lib/buckets.ps1> and current manifest example <https://github.com/ScoopInstaller/Main/blob/master/bucket/ripgrep.json>.
 - Ubuntu packaging guide: <https://packaging.ubuntu.com/html/packaging-new-software.html>; Launchpad PPA documentation: <https://help.launchpad.net/Packaging/PPA>.
-- Cargo Book: [Publishing on crates.io](https://doc.rust-lang.org/cargo/reference/publishing.html); crates.io [Trusted Publishing](https://crates.io/docs/trusted-publishing) and `rust-lang/crates-io-auth-action@v1`.
+- Cargo Book: [Publishing on crates.io](https://doc.rust-lang.org/cargo/reference/publishing.html); crates.io [Trusted Publishing](https://crates.io/docs/trusted-publishing), `rust-lang/crates-io-auth-action@v1`, and [API changes for crate versions](https://blog.rust-lang.org/2026/12/18/crates-io-api-crate-versions/) (effective 2027-02-01).
 - Homebrew: [Taps](https://docs.brew.sh/Taps), [Adding Software to Homebrew](https://docs.brew.sh/Adding-Software-to-Homebrew), [Package Acceptance Policy](https://docs.brew.sh/Package-Acceptance-Policy), [Acceptable Formulae](https://docs.brew.sh/Acceptable-Formulae), [Formula Cookbook](https://docs.brew.sh/Formula-Cookbook).
 - Small-project Rust release tooling: `cargo-dist` (<https://github.com/axodotdev/cargo-dist>) and `cargo-binstall` (<https://github.com/cargo-bins/cargo-binstall>).
 - `cargo-deb` README: <https://github.com/kornelski/cargo-deb>; `nfpm`: <https://github.com/goreleaser/nfpm>.
